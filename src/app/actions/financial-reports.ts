@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireCompany } from "@/lib/company";
+import { closeAccountingPeriod, postOpeningBalances } from "@/lib/ledger";
 import { sendEmail } from "@/lib/email";
 import { isValidEmail } from "@/lib/document-email";
 import { formatTTD, toCents } from "@/lib/money";
@@ -45,7 +46,7 @@ export async function setIncomeStatement(input: {
   cashOnHand: number;
   reserveEscrow: number;
 }) {
-  const { companyId, company } = await requireCompany();
+  const { companyId, company, user } = await requireCompany();
   if (incomeStatementSetupFromCompany(company)) {
     return { error: "Income statement is already set for this company" };
   }
@@ -73,6 +74,15 @@ export async function setIncomeStatement(input: {
       incomeStatementReserveCents: reserveCents,
       incomeStatementOpeningInventoryCents: openingInventoryCents,
     },
+  });
+
+  await postOpeningBalances({
+    companyId,
+    cash: cashOnHandCents,
+    inventory: openingInventoryCents,
+    reserve: reserveCents,
+    date: startAt,
+    actorUserId: user.id,
   });
 
   revalidatePath("/financial-reports");
@@ -139,6 +149,21 @@ export async function saveMoneyMixPlan(plan: MoneyMixPlan) {
     },
   });
 
+  revalidatePath("/financial-reports");
+  return { ok: true as const };
+}
+
+export async function closeAccountingPeriodAction(periodKey: string) {
+  const { companyId, user } = await requireCompany();
+  try {
+    await closeAccountingPeriod({
+      companyId,
+      periodKey: String(periodKey || "").trim(),
+      closedBy: user.id,
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not close period" };
+  }
   revalidatePath("/financial-reports");
   return { ok: true as const };
 }

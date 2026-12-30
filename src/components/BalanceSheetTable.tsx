@@ -23,7 +23,15 @@ function renderLines(lines: BalanceSheetLine[]) {
   });
 }
 
-export function BalanceSheetTable({ sheet }: { sheet: BalanceSheet }) {
+export function BalanceSheetTable({
+  sheet,
+  footnote,
+  balanced,
+}: {
+  sheet: BalanceSheet;
+  footnote?: string;
+  balanced?: boolean;
+}) {
   return (
     <div className="stack income-statement">
       <div className="income-statement-header">
@@ -56,10 +64,14 @@ export function BalanceSheetTable({ sheet }: { sheet: BalanceSheet }) {
         </table>
       </div>
 
+      {balanced === false ? (
+        <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--danger, #b91c1c)" }}>
+          This sheet does not balance. Assets should equal liabilities plus equity.
+        </p>
+      ) : null}
       <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
-        Cash from bank ledger; receivables and payables from open balances; inventory total is
-        on-hand quantity × unit cost for variants and for items without variants. Owner&apos;s
-        equity is the balancing figure (assets − liabilities).
+        {footnote ||
+          "Cash from bank ledger; receivables and payables from open balances; inventory total is on-hand quantity × unit cost for variants and for items without variants. Owner's equity is the balancing figure (assets − liabilities)."}
       </p>
     </div>
   );

@@ -52,7 +52,7 @@ export default async function PaymentsPage({
       prisma.expense.findMany({
         where: { companyId, date: { gte: range.start, lte: range.end } },
         orderBy: { date: "desc" },
-        include: { job: { select: { number: true } } },
+        include: { job: { select: { number: true } }, supplier: { select: { name: true } } },
       }),
     ]);
 
@@ -99,6 +99,12 @@ export default async function PaymentsPage({
           description: e.description,
           amount: e.amount,
           jobNumber: e.job?.number ?? null,
+          jobId: e.jobId,
+          supplierId: e.supplierId,
+          supplierName: e.supplier?.name ?? null,
+          paid: e.paid,
+          paymentMethod: e.paymentMethod,
+          paymentId: e.paymentId,
           receiptData: e.receiptData,
         }))}
         categorySuggestions={categorySuggestions}

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { createExpense, deleteExpense, updateExpense } from "@/app/actions";
 import { AddEntityTab } from "@/components/AddEntityTab";
 import { CategoryInput } from "@/components/CategoryInput";
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import { Panel } from "@/components/ui";
 import { formatAppDate, appDateInputValue, appTodayIsoDate } from "@/lib/timezone";
 
@@ -16,17 +16,25 @@ type ExpenseRow = {
   description: string | null;
   amount: number;
   jobNumber: string | null;
+  jobId: string | null;
+  supplierId: string | null;
+  supplierName: string | null;
+  paid: boolean;
+  paymentMethod: string;
+  paymentId: string | null;
   receiptData: string | null;
 };
 
 export function ExpensesClient({
   jobs,
+  suppliers = [],
   expenses,
   categorySuggestions,
   showAddForm = true,
   title,
 }: {
   jobs: { id: string; number: string }[];
+  suppliers?: { id: string; name: string }[];
   expenses: ExpenseRow[];
   categorySuggestions: string[];
   /** When false, only the expense list/edit UI is shown (add form lives on Payments). */
@@ -37,6 +45,7 @@ export function ExpensesClient({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [createPaid, setCreatePaid] = useState(true);
 
   function refresh() {
     router.refresh();
@@ -46,10 +55,12 @@ export function ExpensesClient({
     e.preventDefault();
     setError(null);
     const fd = new FormData(e.currentTarget);
+    fd.set("paid", createPaid ? "on" : "off");
     startTransition(async () => {
       try {
         await createExpense(fd);
         (e.target as HTMLFormElement).reset();
+        setCreatePaid(true);
         refresh();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not save expense");
@@ -61,6 +72,8 @@ export function ExpensesClient({
     e.preventDefault();
     setError(null);
     const fd = new FormData(e.currentTarget);
+    const paidNow = fd.get("paid") === "on";
+    fd.set("paid", paidNow ? "on" : "off");
     startTransition(async () => {
       try {
         await updateExpense(fd);
@@ -99,20 +112,35 @@ export function ExpensesClient({
 
       {showAddForm ? (
         <AddEntityTab label="Add expense">
+          <p className="muted" style={{ margin: "0 0 1rem", fontSize: "0.85rem" }}>
+            Paid expenses record cash out. Unpaid expenses accrue on the income statement and
+            payables without reducing bank.
+          </p>
           <form className="form-grid" onSubmit={onCreate} autoComplete="off">
             <label className="field">
               Category
               <CategoryInput
                 name="category"
-                defaultValue="Materials"
+                defaultValue="Other"
                 suggestions={categorySuggestions}
                 listId="expense-category-suggestions"
-                placeholder="e.g. Materials, Fuel, Packaging"
+                placeholder="e.g. Rent, Fuel, Utilities"
               />
             </label>
             <label className="field">
               Amount (TT$)
-              <input name="amount" type="number" step="0.01" required />
+              <input name="amount" type="number" step="0.01" min="0.01" required />
+            </label>
+            <label className="field">
+              Supplier
+              <select name="supplierId" defaultValue="">
+                <option value="">None</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="field">
               Job
@@ -126,21 +154,29 @@ export function ExpensesClient({
               </select>
             </label>
             <label className="field">
-              Purchase date
-              <input
-                name="date"
-                type="date"
-                defaultValue={appTodayIsoDate()}
-              />
+              Date
+              <input name="date" type="date" defaultValue={appTodayIsoDate()} />
             </label>
             <label className="field">
-              Payment method
-              <select name="paymentMethod" defaultValue="CASH">
-                <option value="CASH">Cash</option>
-                <option value="BANK">Bank</option>
-                <option value="CARD">Card</option>
+              Status
+              <select
+                value={createPaid ? "paid" : "unpaid"}
+                onChange={(e) => setCreatePaid(e.target.value === "paid")}
+              >
+                <option value="paid">Paid (cash out)</option>
+                <option value="unpaid">Unpaid (accrue)</option>
               </select>
             </label>
+            {createPaid ? (
+              <label className="field">
+                Payment method
+                <select name="paymentMethod" defaultValue="CASH">
+                  <option value="CASH">Cash</option>
+                  <option value="BANK">Bank</option>
+                  <option value="CARD">Card</option>
+                </select>
+              </label>
+            ) : null}
             <label className="field full">
               Description
               <input name="description" />
@@ -167,10 +203,12 @@ export function ExpensesClient({
         <table className="data">
           <thead>
             <tr>
-              <th>Purchase date</th>
+              <th>Date</th>
               <th>Category</th>
               <th>Description</th>
+              <th>Supplier</th>
               <th>Job</th>
+              <th>Status</th>
               <th>Amount</th>
               <th>Receipt</th>
               <th />
@@ -180,12 +218,73 @@ export function ExpensesClient({
             {expenses.map((e) =>
               editingId === e.id ? (
                 <tr key={e.id}>
-                  <td colSpan={7}>
+                  <td colSpan={9}>
                     <form className="form-grid" onSubmit={onUpdate} autoComplete="off">
                       <input type="hidden" name="id" value={e.id} />
                       <label className="field">
-                        Purchase date
+                        Category
+                        <CategoryInput
+                          name="category"
+                          defaultValue={e.category}
+                          suggestions={categorySuggestions}
+                          listId={`expense-edit-${e.id}`}
+                        />
+                      </label>
+                      <label className="field">
+                        Amount (TT$)
+                        <input
+                          name="amount"
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          required
+                          defaultValue={fromCents(e.amount)}
+                        />
+                      </label>
+                      <label className="field">
+                        Supplier
+                        <select name="supplierId" defaultValue={e.supplierId ?? ""}>
+                          <option value="">None</option>
+                          {suppliers.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="field">
+                        Job
+                        <select name="jobId" defaultValue={e.jobId ?? ""}>
+                          <option value="">Not job-related</option>
+                          {jobs.map((j) => (
+                            <option key={j.id} value={j.id}>
+                              {j.number}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="field">
+                        Date
                         <input name="date" type="date" required defaultValue={appDateInputValue(e.date)} />
+                      </label>
+                      <label className="field">
+                        Status
+                        <select name="paid" defaultValue={e.paid ? "on" : "off"}>
+                          <option value="on">Paid (cash out)</option>
+                          <option value="off">Unpaid (accrue)</option>
+                        </select>
+                      </label>
+                      <label className="field">
+                        Payment method
+                        <select name="paymentMethod" defaultValue={e.paid ? e.paymentMethod : "CASH"}>
+                          <option value="CASH">Cash</option>
+                          <option value="BANK">Bank</option>
+                          <option value="CARD">Card</option>
+                        </select>
+                      </label>
+                      <label className="field full">
+                        Description
+                        <input name="description" defaultValue={e.description ?? ""} />
                       </label>
                       <label className="field full">
                         Replace receipt
@@ -217,7 +316,11 @@ export function ExpensesClient({
                   <td>{formatAppDate(new Date(e.date))}</td>
                   <td>{e.category}</td>
                   <td className="muted">{e.description ?? "—"}</td>
+                  <td className="muted">{e.supplierName ?? "—"}</td>
                   <td className="muted">{e.jobNumber ?? "—"}</td>
+                  <td>
+                    <span className={e.paid ? "badge" : "badge badge-warn"}>{e.paid ? "Paid" : "Unpaid"}</span>
+                  </td>
                   <td className="money">{formatTTD(e.amount)}</td>
                   <td>
                     {e.receiptData ? (
@@ -245,7 +348,7 @@ export function ExpensesClient({
                         className="btn btn-secondary btn-sm"
                         onClick={() => setEditingId(e.id)}
                       >
-                        Edit date / receipt
+                        Edit
                       </button>
                       <button
                         type="button"
@@ -262,7 +365,7 @@ export function ExpensesClient({
             )}
             {expenses.length === 0 ? (
               <tr>
-                <td colSpan={7} className="muted">
+                <td colSpan={9} className="muted">
                   No expenses yet.
                 </td>
               </tr>

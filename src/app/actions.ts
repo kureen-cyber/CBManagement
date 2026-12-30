@@ -46,6 +46,16 @@ import {
   type ProductVariableDef,
   type VariableOption,
 } from "@/lib/product-variables";
+import { voidJournal } from "@/lib/ledger";
+import {
+  postDeferredSupplierToLedger,
+  postExpenseToLedger,
+  postInvoiceIssueToLedger,
+  postPayableSettlementToLedger,
+  postReceivableCashToLedger,
+  postSalaryToLedger,
+  postSaleToLedger,
+} from "@/lib/ledger-post";
 
 const IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
 const RECEIPT_MIME = new Set([...IMAGE_MIME, "application/pdf"]);
@@ -1074,14 +1084,36 @@ export async function updateEmployee(formData: FormData) {
   revalidatePath(`/employees/${id}`);
 }
 
+const EXPENSE_PAYMENT_NOTE = "Expense —";
+
+function optionalId(value: FormDataEntryValue | null): string | null {
+  const s = String(value || "").trim();
+  return s || null;
+}
+
 export async function createExpense(formData: FormData) {
-  const { companyId } = await requireCompany();
-  const jobId = String(formData.get("jobId") || "") || null;
+  const { companyId, user } = await requireCompany();
+  const jobId = optionalId(formData.get("jobId"));
+  const supplierId = optionalId(formData.get("supplierId"));
+  const amount = dollarsToCents(formData.get("amount"));
+  if (amount <= 0) throw new Error("Amount must be greater than zero");
+
+  const category = String(formData.get("category") || "Other").trim() || "Other";
+  const description = String(formData.get("description") || "").trim() || null;
+  const date = parseFormDateOrNow(formData.get("date"));
+  const paid = String(formData.get("paid") || "on") !== "off";
+  const paymentMethod = paid
+    ? String(formData.get("paymentMethod") || "CASH").trim() || "CASH"
+    : "UNPAID";
 
   if (jobId) {
     const job = await prisma.job.findFirst({ where: { id: jobId, companyId } });
     if (!job) throw new Error("Job not found");
   }
+  if (supplierId) {
+    const supplier = await prisma.supplier.findFirst({ where: { id: supplierId, companyId } });
+    if (!supplier) throw new Error("Supplier not found");
+  }
 
   let receiptData: string | null | undefined;
   try {
@@ -1090,34 +1122,97 @@ export async function createExpense(formData: FormData) {
     throw new Error(err instanceof Error ? err.message : "Could not upload receipt");
   }
 
-  await prisma.expense.create({
-    data: {
-      companyId,
-      category: String(formData.get("category") || "Other"),
-      description: String(formData.get("description") || "") || null,
-      amount: dollarsToCents(formData.get("amount")),
-      date: parseFormDateOrNow(formData.get("date")),
-      paymentMethod: String(formData.get("paymentMethod") || "CASH"),
-      jobId,
-      ...(receiptData !== undefined ? { receiptData } : {}),
-    },
+  let createdExpenseId = "";
+  await prisma.$transaction(async (tx) => {
+    let paymentId: string | null = null;
+    if (paid) {
+      const payment = await tx.payment.create({
+        data: {
+          companyId,
+          kind: PAYMENT_KIND_OPERATIONAL,
+          supplierId,
+          amount,
+          method: paymentMethod,
+          paidAt: date,
+          notes: `${EXPENSE_PAYMENT_NOTE} ${description || category}`,
+          reference: category,
+        },
+      });
+      paymentId = payment.id;
+    }
+
+    const expense = await tx.expense.create({
+      data: {
+        companyId,
+        category,
+        description,
+        amount,
+        date,
+        paymentMethod,
+        jobId,
+        supplierId,
+        paid,
+        paymentId,
+        ...(receiptData !== undefined ? { receiptData } : {}),
+      },
+    });
+    createdExpenseId = expense.id;
   });
+
+  if (createdExpenseId) {
+    await postExpenseToLedger(createdExpenseId, user.id);
+  }
+
   revalidatePath("/payments");
+  revalidatePath("/payables");
+  revalidatePath("/financial-reports");
   revalidatePath("/jobs");
+  if (jobId) revalidatePath(`/jobs/${jobId}`);
   revalidatePath("/");
 }
 
 export async function updateExpense(formData: FormData) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const id = String(formData.get("id") || "").trim();
   if (!id) throw new Error("Missing expense");
 
-  const existing = await prisma.expense.findFirst({ where: { id, companyId } });
+  const existing = await prisma.expense.findFirst({
+    where: { id, companyId },
+    include: { payment: true },
+  });
   if (!existing) throw new Error("Expense not found");
 
+  const amount = dollarsToCents(formData.get("amount"));
+  if (amount <= 0) throw new Error("Amount must be greater than zero");
+
+  const category = String(formData.get("category") || existing.category).trim() || "Other";
+  const description = String(formData.get("description") || "").trim() || null;
+  const jobId = optionalId(formData.get("jobId"));
+  const supplierId = optionalId(formData.get("supplierId"));
   const dateRaw = String(formData.get("date") || "").trim();
   const date = dateRaw ? parseFormDate(dateRaw) : existing.date;
   if (!date || Number.isNaN(date.getTime())) throw new Error("Invalid date");
+
+  const linkedPayment = existing.payment;
+  const linkedFromPayment =
+    Boolean(linkedPayment) &&
+    !String(linkedPayment?.notes || "").startsWith(EXPENSE_PAYMENT_NOTE);
+
+  let paid = String(formData.get("paid") || (existing.paid ? "on" : "off")) !== "off";
+  if (linkedFromPayment) paid = true;
+
+  const paymentMethod = paid
+    ? String(formData.get("paymentMethod") || existing.paymentMethod || "CASH").trim() || "CASH"
+    : "UNPAID";
+
+  if (jobId) {
+    const job = await prisma.job.findFirst({ where: { id: jobId, companyId } });
+    if (!job) throw new Error("Job not found");
+  }
+  if (supplierId) {
+    const supplier = await prisma.supplier.findFirst({ where: { id: supplierId, companyId } });
+    if (!supplier) throw new Error("Supplier not found");
+  }
 
   let receiptData: string | null | undefined;
   try {
@@ -1126,29 +1221,103 @@ export async function updateExpense(formData: FormData) {
     throw new Error(err instanceof Error ? err.message : "Could not upload receipt");
   }
 
-  await prisma.expense.update({
-    where: { id },
-    data: {
-      date,
-      ...(receiptData !== undefined ? { receiptData } : {}),
-    },
+  await prisma.$transaction(async (tx) => {
+    let paymentId = existing.paymentId;
+
+    if (paid && !paymentId) {
+      const payment = await tx.payment.create({
+        data: {
+          companyId,
+          kind: PAYMENT_KIND_OPERATIONAL,
+          supplierId,
+          amount,
+          method: paymentMethod,
+          paidAt: date,
+          notes: `${EXPENSE_PAYMENT_NOTE} ${description || category}`,
+          reference: category,
+        },
+      });
+      paymentId = payment.id;
+    } else if (paid && paymentId) {
+      await tx.payment.update({
+        where: { id: paymentId },
+        data: {
+          amount,
+          method: paymentMethod === "UNPAID" ? linkedPayment?.method || "CASH" : paymentMethod,
+          paidAt: date,
+          supplierId,
+          notes: linkedFromPayment
+            ? linkedPayment?.notes
+            : `${EXPENSE_PAYMENT_NOTE} ${description || category}`,
+          reference: linkedFromPayment ? linkedPayment?.reference : category,
+        },
+      });
+    } else if (!paid && paymentId && !linkedFromPayment) {
+      await tx.payment.delete({ where: { id: paymentId } });
+      paymentId = null;
+    }
+
+    await tx.expense.update({
+      where: { id },
+      data: {
+        category,
+        description,
+        amount,
+        date,
+        paymentMethod,
+        jobId,
+        supplierId,
+        paid,
+        paymentId,
+        ...(receiptData !== undefined ? { receiptData } : {}),
+      },
+    });
   });
+
+  await postExpenseToLedger(id, user.id);
+
   revalidatePath("/payments");
+  revalidatePath("/payables");
+  revalidatePath("/financial-reports");
   if (existing.jobId) revalidatePath(`/jobs/${existing.jobId}`);
+  if (jobId) revalidatePath(`/jobs/${jobId}`);
   revalidatePath("/jobs");
   revalidatePath("/");
 }
 
 export async function deleteExpense(formData: FormData) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const id = String(formData.get("id") || "").trim();
   if (!id) throw new Error("Missing expense");
 
   const existing = await prisma.expense.findFirst({ where: { id, companyId } });
   if (!existing) throw new Error("Expense not found");
 
-  await prisma.expense.delete({ where: { id } });
+  const linked = existing.paymentId
+    ? await prisma.payment.findFirst({
+        where: { id: existing.paymentId },
+        select: { id: true, notes: true },
+      })
+    : null;
+
+  await voidJournal({
+    companyId,
+    sourceType: "expense",
+    sourceId: id,
+    actorUserId: user.id,
+    date: existing.date,
+  });
+
+  await prisma.$transaction(async (tx) => {
+    await tx.expense.delete({ where: { id } });
+    if (linked && String(linked.notes || "").startsWith(EXPENSE_PAYMENT_NOTE)) {
+      await tx.payment.delete({ where: { id: linked.id } });
+    }
+  });
+
   revalidatePath("/payments");
+  revalidatePath("/payables");
+  revalidatePath("/financial-reports");
   if (existing.jobId) revalidatePath(`/jobs/${existing.jobId}`);
   revalidatePath("/jobs");
   revalidatePath("/");
@@ -1394,7 +1563,7 @@ export async function deleteQuotation(formData: FormData) {
 }
 
 export async function acceptAndConvertQuotation(quotationId: string) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const quote = await prisma.quotation.findFirst({
     where: { id: quotationId, companyId },
   });
@@ -1432,7 +1601,7 @@ export async function acceptAndConvertQuotation(quotationId: string) {
   });
 
   // Due date is set when the job engagement end date is chosen
-  await prisma.invoice.create({
+  const invoice = await prisma.invoice.create({
     data: {
       companyId,
       number: invoiceNumber,
@@ -1456,6 +1625,7 @@ export async function acceptAndConvertQuotation(quotationId: string) {
       },
     },
   });
+  await postInvoiceIssueToLedger(invoice.id, user.id);
 
   if (quote.materialsCost > 0) {
     const tracked = await prisma.product.findFirst({
@@ -1496,7 +1666,8 @@ export async function acceptAndConvertQuotation(quotationId: string) {
         description: `Equipment for ${job.number} (from ${quote.number})`,
         amount: equipmentExpenseAmount,
         date: conversionDate,
-        paymentMethod: "CASH",
+        paymentMethod: "UNPAID",
+        paid: false,
         jobId: job.id,
         sourceQuotationId: quote.id,
         autoExpenseKind: "EQUIPMENT",
@@ -1506,8 +1677,17 @@ export async function acceptAndConvertQuotation(quotationId: string) {
         description: `Equipment for ${job.number} (from ${quote.number})`,
         jobId: job.id,
         date: conversionDate,
+        paid: false,
+        paymentMethod: "UNPAID",
       },
     });
+    const equipmentExpense = await prisma.expense.findFirst({
+      where: { companyId, sourceQuotationId: quote.id, autoExpenseKind: "EQUIPMENT" },
+      select: { id: true },
+    });
+    if (equipmentExpense) {
+      await postExpenseToLedger(equipmentExpense.id, user.id);
+    }
   }
 
   await prisma.quotation.update({
@@ -1573,7 +1753,7 @@ export async function updateJobEngagement(formData: FormData) {
 }
 
 export async function createInvoice(formData: FormData) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const customerId = String(formData.get("customerId"));
   const jobId = String(formData.get("jobId") || "") || null;
 
@@ -1593,7 +1773,7 @@ export async function createInvoice(formData: FormData) {
 
   const total = dollarsToCents(formData.get("total"));
 
-  await prisma.invoice.create({
+  const invoice = await prisma.invoice.create({
     data: {
       companyId,
       number: await nextNumber("INV", "invoice", companyId),
@@ -1615,6 +1795,7 @@ export async function createInvoice(formData: FormData) {
       },
     },
   });
+  await postInvoiceIssueToLedger(invoice.id, user.id);
 
   if (jobId) {
     await syncJobStatus(jobId, companyId);
@@ -1627,7 +1808,7 @@ export async function createInvoice(formData: FormData) {
 }
 
 export async function updateInvoice(formData: FormData) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const id = String(formData.get("invoiceId") || "").trim();
   if (!id) throw new Error("Missing invoice");
 
@@ -1700,6 +1881,7 @@ export async function updateInvoice(formData: FormData) {
       },
     }),
   ]);
+  await postInvoiceIssueToLedger(invoice.id, user.id);
 
   if (invoice.jobId) {
     await syncJobStatus(invoice.jobId, companyId);
@@ -1715,7 +1897,7 @@ export async function updateInvoice(formData: FormData) {
 }
 
 export async function recordPayment(formData: FormData) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const invoiceId = String(formData.get("invoiceId") || "") || null;
   const saleId = String(formData.get("saleId") || "") || null;
   const amount = dollarsToCents(formData.get("amount"));
@@ -1762,7 +1944,7 @@ export async function recordPayment(formData: FormData) {
         description,
         jobNumber ? `Job: ${jobNumber}` : null,
       ].filter(Boolean);
-      await prisma.supplierPurchase.create({
+      const purchase = await prisma.supplierPurchase.create({
         data: {
           companyId,
           supplierId: supplier.id,
@@ -1775,6 +1957,7 @@ export async function recordPayment(formData: FormData) {
           notes: noteParts.join(" · "),
         },
       });
+      await postDeferredSupplierToLedger(purchase.id, user.id);
       revalidatePath("/payments");
       revalidatePath("/payables");
       revalidatePath("/suppliers");
@@ -1811,7 +1994,7 @@ export async function recordPayment(formData: FormData) {
     });
 
     // P&L category companion — cash is counted once via Payment (linked by paymentId).
-    await prisma.expense.create({
+    const expense = await prisma.expense.create({
       data: {
         companyId,
         category,
@@ -1822,6 +2005,7 @@ export async function recordPayment(formData: FormData) {
         jobId,
         supplierId: supplier.id,
         paymentId: payment.id,
+        paid: true,
         ...(receiptData !== undefined ? { receiptData } : {}),
       },
     });
@@ -1846,6 +2030,9 @@ export async function recordPayment(formData: FormData) {
         where: { id: openPayable.id },
         data: { settledPaymentId: payment.id, settledAt: paidAt },
       });
+      await postPayableSettlementToLedger(openPayable.id, payment.id, user.id);
+    } else {
+      await postExpenseToLedger(expense.id, user.id);
     }
   } else {
     const customer = await prisma.customer.findFirst({ where: { id: payeeId, companyId } });
@@ -1857,7 +2044,7 @@ export async function recordPayment(formData: FormData) {
     }
 
     if (isDeferred) {
-      await retryOnUniqueConstraint(async () => {
+      const invoice = await retryOnUniqueConstraint(async () => {
         const number = await nextNumber("INV", "invoice", companyId);
         return prisma.invoice.create({
           data: {
@@ -1885,6 +2072,7 @@ export async function recordPayment(formData: FormData) {
           },
         });
       });
+      await postInvoiceIssueToLedger(invoice.id, user.id);
       revalidatePath("/payments");
       revalidatePath("/receivables");
       revalidatePath("/invoices");
@@ -1906,7 +2094,7 @@ export async function recordPayment(formData: FormData) {
       const balance = Math.max(0, sale.total - sale.amountPaid);
       if (amount > balance) throw new Error("Amount exceeds outstanding balance");
 
-      await prisma.payment.create({
+      const posReceipt = await prisma.payment.create({
         data: {
           companyId,
           kind: PAYMENT_KIND_OPERATIONAL,
@@ -1919,13 +2107,14 @@ export async function recordPayment(formData: FormData) {
           notes: "POS receivable payment",
         },
       });
+      await postReceivableCashToLedger(posReceipt.id, user.id);
 
       await prisma.sale.update({
         where: { id: sale.id },
         data: { amountPaid: sale.amountPaid + amount },
       });
     } else {
-      await prisma.payment.create({
+      const customerPayment = await prisma.payment.create({
         data: {
           companyId,
           kind: PAYMENT_KIND_OPERATIONAL,
@@ -1938,6 +2127,7 @@ export async function recordPayment(formData: FormData) {
           notes: String(formData.get("notes") || "") || null,
         },
       });
+      await postReceivableCashToLedger(customerPayment.id, user.id);
 
       if (invoiceId) {
         const invoice = await prisma.invoice.findFirstOrThrow({
@@ -1972,7 +2162,7 @@ export async function recordPayment(formData: FormData) {
 }
 
 export async function recordSalaryPayment(formData: FormData) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const payeeId = String(formData.get("payeeId") || "");
   const amount = dollarsToCents(formData.get("amount"));
   const method = String(formData.get("method") || "BANK");
@@ -1987,7 +2177,7 @@ export async function recordSalaryPayment(formData: FormData) {
   const name = `${employee.firstName} ${employee.lastName}`.trim() || employee.role || "Employee";
   const ownerDrawing = isOwnerEmployee(employee);
 
-  await prisma.payment.create({
+  const salaryPayment = await prisma.payment.create({
     data: {
       companyId,
       kind: PAYMENT_KIND_SALARY,
@@ -1999,6 +2189,7 @@ export async function recordSalaryPayment(formData: FormData) {
       reference: ownerDrawing ? OWNER_POSITION_LABEL : name,
     },
   });
+  await postSalaryToLedger(salaryPayment.id, user.id);
 
   revalidatePath("/payments");
   revalidatePath("/employees");
@@ -2851,10 +3042,13 @@ export async function completePosSale(input: {
     };
   }
 
+  await postSaleToLedger(sale.id, user.id);
+
   revalidatePath("/pos");
   revalidatePath("/inventory");
   revalidatePath("/payments");
   revalidatePath("/receivables");
+  revalidatePath("/financial-reports");
   revalidatePath("/");
 
   return {
@@ -2868,7 +3062,7 @@ export async function completePosSale(input: {
 
 /** Issue a full refund for a completed sale (both POS registers). Restores stock. */
 export async function refundPosSale(saleId: string, posRegisterId?: string | null) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const original = await prisma.sale.findFirst({
     where: { id: saleId, companyId, status: "COMPLETED", isRefund: false },
     include: { lines: true },
@@ -2949,12 +3143,15 @@ export async function refundPosSale(saleId: string, posRegisterId?: string | nul
     });
   }
 
+  await postSaleToLedger(refund.id, user.id);
+
   revalidatePath("/pos");
   revalidatePath(`/pos/receipt/${original.id}`);
   revalidatePath("/inventory");
   revalidatePath("/reports");
   revalidatePath("/analytics");
   revalidatePath("/payments");
+  revalidatePath("/financial-reports");
   revalidatePath("/");
   return { saleId: refund.id, number: refund.number, originalNumber: original.number };
 }
@@ -2965,7 +3162,7 @@ export async function refundPosSale(saleId: string, posRegisterId?: string | nul
  * Unlike refund, no reversing sale is created — metrics are scrubbed entirely.
  */
 export async function voidPosSale(saleId: string, posRegisterId?: string | null) {
-  const { companyId } = await requireCompany();
+  const { companyId, user } = await requireCompany();
   const registers = await prisma.posRegister.findMany({
     where: { companyId },
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
@@ -3038,6 +3235,13 @@ export async function voidPosSale(saleId: string, posRegisterId?: string | null)
         ? `${original.notes}\n[Voided]`
         : "Voided — inventory restored; excluded from sales metrics",
     },
+  });
+
+  await voidJournal({
+    companyId,
+    sourceType: "sale",
+    sourceId: original.id,
+    actorUserId: user.id,
   });
 
   revalidatePath("/pos");

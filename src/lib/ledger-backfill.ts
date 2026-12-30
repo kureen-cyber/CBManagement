@@ -1,0 +1,179 @@
+import { prisma } from "@/lib/prisma";
+import { DEFERRED_PAYMENT_LABEL } from "@/lib/receivables";
+import { incomeStatementSetupFromCompany } from "@/lib/monthly-income-statement";
+import {
+  ensureChartOfAccounts,
+  postOpeningBalances,
+  recordAudit,
+  reverseJournalById,
+} from "@/lib/ledger";
+import {
+  isPosTenderNote,
+  postDeferredSupplierToLedger,
+  postExpenseToLedger,
+  postInvoiceIssueToLedger,
+  postPayableSettlementToLedger,
+  postReceivableCashToLedger,
+  postSalaryToLedger,
+  postSaleToLedger,
+} from "@/lib/ledger-post";
+import { PAYMENT_KIND_SALARY } from "@/lib/owner-drawings";
+
+const BACKFILL_LOCK = "__ledger_backfill__";
+
+async function collapseDuplicateJournals(companyId: string, actorUserId?: string | null) {
+  const active = await prisma.journalEntry.findMany({
+    where: { companyId, reversedAt: null },
+    include: { lines: true },
+    orderBy: { createdAt: "asc" },
+  });
+  const groups = new Map<string, typeof active>();
+  for (const entry of active) {
+    const key = `${entry.sourceType}:${entry.sourceId}`;
+    const list = groups.get(key) || [];
+    list.push(entry);
+    groups.set(key, list);
+  }
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const extras = list.slice(0, -1);
+    for (const entry of extras) {
+      await reverseJournalById(entry.id, actorUserId);
+    }
+  }
+}
+
+export async function ensureLedgerBackfilled(companyId: string, actorUserId?: string | null) {
+  await ensureChartOfAccounts(companyId);
+
+  const [lock, already] = await Promise.all([
+    prisma.accountingPeriod.findUnique({
+      where: { companyId_periodKey: { companyId, periodKey: BACKFILL_LOCK } },
+    }),
+    prisma.auditEvent.findFirst({
+      where: { companyId, action: "ledger_backfill" },
+      select: { id: true },
+    }),
+  ]);
+  if (lock || already) {
+    if (!lock) {
+      await prisma.accountingPeriod
+        .create({
+          data: {
+            companyId,
+            periodKey: BACKFILL_LOCK,
+            closedAt: new Date(),
+            closedBy: "system",
+          },
+        })
+        .catch(() => undefined);
+    }
+    await collapseDuplicateJournals(companyId, actorUserId);
+    return;
+  }
+
+  try {
+    await prisma.accountingPeriod.create({
+      data: {
+        companyId,
+        periodKey: BACKFILL_LOCK,
+        closedAt: new Date(),
+        closedBy: "system",
+      },
+    });
+  } catch {
+    await collapseDuplicateJournals(companyId, actorUserId);
+    return;
+  }
+
+  const company = await prisma.company.findFirst({ where: { id: companyId } });
+  if (!company) return;
+
+  const setup = incomeStatementSetupFromCompany(company);
+  if (setup) {
+    await postOpeningBalances({
+      companyId,
+      cash: company.incomeStatementCashOnHandCents,
+      inventory: company.incomeStatementOpeningInventoryCents,
+      reserve: company.incomeStatementReserveCents,
+      date: setup.startAt,
+      actorUserId,
+    });
+  }
+
+  const deferred = await prisma.supplierPurchase.findMany({
+    where: {
+      companyId,
+      OR: [
+        { name: { contains: DEFERRED_PAYMENT_LABEL, mode: "insensitive" } },
+        { notes: { contains: DEFERRED_PAYMENT_LABEL, mode: "insensitive" } },
+      ],
+    },
+    select: { id: true, settledPaymentId: true },
+  });
+  const settledPaymentIds = new Set(
+    deferred.map((d) => d.settledPaymentId).filter((id): id is string => Boolean(id)),
+  );
+
+  for (const row of deferred) {
+    await postDeferredSupplierToLedger(row.id, actorUserId);
+    if (row.settledPaymentId) {
+      await postPayableSettlementToLedger(row.id, row.settledPaymentId, actorUserId);
+    }
+  }
+
+  const expenses = await prisma.expense.findMany({
+    where: { companyId },
+    select: { id: true, paymentId: true },
+    orderBy: { date: "asc" },
+  });
+  for (const e of expenses) {
+    if (e.paymentId && settledPaymentIds.has(e.paymentId)) continue;
+    await postExpenseToLedger(e.id, actorUserId);
+  }
+
+  const invoices = await prisma.invoice.findMany({
+    where: { companyId, status: { notIn: ["VOID", "CANCELLED", "DRAFT"] } },
+    select: { id: true },
+    orderBy: { issueDate: "asc" },
+  });
+  for (const inv of invoices) {
+    await postInvoiceIssueToLedger(inv.id, actorUserId);
+  }
+
+  const sales = await prisma.sale.findMany({
+    where: { companyId, status: "COMPLETED" },
+    select: { id: true },
+    orderBy: { soldAt: "asc" },
+  });
+  for (const s of sales) {
+    await postSaleToLedger(s.id, actorUserId);
+  }
+
+  const payments = await prisma.payment.findMany({
+    where: { companyId },
+    include: { linkedExpense: { select: { id: true } } },
+    orderBy: { paidAt: "asc" },
+  });
+  for (const p of payments) {
+    if (p.kind === PAYMENT_KIND_SALARY || p.employeeId) {
+      await postSalaryToLedger(p.id, actorUserId);
+      continue;
+    }
+    if (p.supplierId) continue;
+    if (isPosTenderNote(p.notes)) continue;
+    if (p.linkedExpense) continue;
+    if (p.customerId || p.invoiceId || (p.saleId && p.notes === "POS receivable payment")) {
+      await postReceivableCashToLedger(p.id, actorUserId);
+    }
+  }
+
+  await recordAudit({
+    companyId,
+    actorUserId,
+    action: "ledger_backfill",
+    entityType: "Company",
+    entityId: companyId,
+    details: "Historical journals posted from operational records",
+  });
+}

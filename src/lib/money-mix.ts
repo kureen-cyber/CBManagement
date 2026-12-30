@@ -67,7 +67,7 @@ export async function actualSpendingMix(companyId: string): Promise<MoneyMixSlic
   const [expenses, payments] = await Promise.all([
     // Skip expenses already represented by a Payment (cash counted once).
     prisma.expense.findMany({
-      where: { companyId, paymentId: null },
+      where: { companyId, paymentId: null, paid: true },
       select: { category: true, amount: true },
     }),
     prisma.payment.findMany({

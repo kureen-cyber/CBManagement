@@ -93,6 +93,8 @@ export async function ensureCompanyForUser(user: AuthUser) {
   await ensureDefaultInventoryCategories(company.id);
   const { ensureDefaultLeadershipEmployees } = await import("@/lib/owner-drawings");
   await ensureDefaultLeadershipEmployees(company.id);
+  const { ensureChartOfAccounts } = await import("@/lib/ledger");
+  await ensureChartOfAccounts(company.id);
 
   return company;
 }

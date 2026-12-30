@@ -3,13 +3,16 @@ import { requireCompany } from "@/lib/company";
 import { prisma } from "@/lib/prisma";
 import { receiptHeaderText } from "@/lib/settings";
 import {
-  extractSingleMonth,
-  fetchMonthlyIncomeStatement,
   incomeStatementSetupFromCompany,
   snapshotOpeningInventoryCents,
 } from "@/lib/monthly-income-statement";
-import { fetchBalanceSheet } from "@/lib/balance-sheet";
 import { fetchBankLedger } from "@/lib/bank-ledger";
+import {
+  fetchGlBalanceSheet,
+  fetchGlIncomeStatement,
+  fetchTrialBalance,
+} from "@/lib/ledger";
+import { ensureLedgerBackfilled } from "@/lib/ledger-backfill";
 import {
   actualSpendingMix,
   planFromCompany,
@@ -22,9 +25,12 @@ import {
 } from "@/lib/timezone";
 import { PageHeader, Panel } from "@/components/ui";
 import { FinancialReportsHub, type FinancialSection } from "@/components/FinancialReportsHub";
-import { IncomeStatementSection } from "@/components/IncomeStatementSection";
 import { IncomeStatementSetupForm } from "@/components/IncomeStatementSetupForm";
 import { BalanceSheetTable } from "@/components/BalanceSheetTable";
+import { TrialBalanceTable } from "@/components/TrialBalanceTable";
+import { GlIncomeStatementTable } from "@/components/GlIncomeStatementTable";
+import { GlPnlMonthSelector } from "@/components/GlPnlMonthSelector";
+import { PeriodCloseForm } from "@/components/PeriodCloseForm";
 import { BankSection } from "@/components/BankSection";
 import { SupplyReferenceSection } from "@/components/SupplyReferenceSection";
 import { EmployeeReferenceSection } from "@/components/EmployeeReferenceSection";
@@ -45,10 +51,12 @@ function parseMonth(value: string | undefined, fallback: number) {
 }
 
 function parseSection(value: string | undefined): FinancialSection | null {
+  if (value === "supply") return "suppliers"; // legacy query param
   if (
     value === "income" ||
     value === "balance" ||
-    value === "supply" ||
+    value === "trial" ||
+    value === "suppliers" ||
     value === "employee" ||
     value === "bank"
   ) {
@@ -170,10 +178,15 @@ export default async function FinancialReportsPage({
   }>;
 }) {
   const params = await searchParams;
-  const { companyId, company } = await requireCompany();
+  const { companyId, company, user } = await requireCompany();
   const businessName = receiptHeaderText(company);
   const section = parseSection(params.section);
   const setup = incomeStatementSetupFromCompany(company);
+  try {
+    await ensureLedgerBackfilled(companyId, user.id);
+  } catch {
+    // Keep the page usable if a historical journal cannot post; trial balance will show the gap.
+  }
 
   const now = new Date();
   const nowParts = appYearMonth(now);
@@ -193,20 +206,27 @@ export default async function FinancialReportsPage({
       ? startMonth
       : statementMonth;
 
-  const yearlyStatement =
-    section === "income" && setup
-      ? await fetchMonthlyIncomeStatement(companyId, statementYear, businessName)
-      : null;
-  const monthlyStatement = yearlyStatement
-    ? extractSingleMonth(yearlyStatement, clampedMonth - 1)
-    : null;
-
   const setupPreview =
     section === "income" && !setup
       ? await snapshotOpeningInventoryCents(companyId, startOfAppMonth(now), now)
       : 0;
 
-  const balanceSheet = section === "balance" ? await fetchBalanceSheet(companyId, businessName) : null;
+  const glPnl =
+    section === "income"
+      ? await fetchGlIncomeStatement(companyId, statementYear, clampedMonth, businessName)
+      : null;
+  const glBalance =
+    section === "balance" ? await fetchGlBalanceSheet(companyId, businessName) : null;
+  const trial =
+    section === "trial"
+      ? await fetchTrialBalance(companyId)
+      : null;
+  const trialAsOf = now.toLocaleDateString("en-TT", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+  const closePeriodDefault = `${nowYear}-${String(nowMonth).padStart(2, "0")}`;
 
   const bankLedger = section === "bank" ? await fetchBankLedger(companyId) : null;
   const moneyMixPlan = planFromCompany(company);
@@ -216,14 +236,14 @@ export default async function FinancialReportsPage({
       : [];
   const actualSlices = section === "bank" ? await actualSpendingMix(companyId) : [];
 
-  const supplyRef = section === "supply" ? await loadSupplyReference(companyId) : null;
+  const supplyRef = section === "suppliers" ? await loadSupplyReference(companyId) : null;
   const employeeRef = section === "employee" ? await loadEmployeeReference(companyId) : null;
 
   return (
     <div className="stack">
       <PageHeader
         title="Financial Reports"
-        description="Accounting statements, plus Supply, Employee, and Bank for reference and forecasting."
+        description="General ledger statements (trial balance, income statement, balance sheet, cash), plus Suppliers, Employee, and Bank for reference."
       />
 
       <Panel style={{ padding: "1.25rem" }}>
@@ -236,24 +256,51 @@ export default async function FinancialReportsPage({
               />
             ) : null}
 
-            {section === "income" && setup && yearlyStatement && monthlyStatement ? (
-              <IncomeStatementSection
-                yearlyStatement={yearlyStatement}
-                monthlyStatement={monthlyStatement}
-                statementYear={statementYear}
-                years={years}
-                statementMonth={clampedMonth}
-                startLabel={formatAppMonthYear(setup.startAt)}
-                startYear={startYear ?? statementYear}
-                startMonth={startMonth}
+            {section === "income" && glPnl ? (
+              <div className="stack">
+                {setup ? (
+                  <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
+                    Books from {formatAppMonthYear(setup.startAt)}. Figures below are posted
+                    journals for the selected month.
+                  </p>
+                ) : (
+                  <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
+                    Set opening cash, inventory, and reserve above so the ledger starts with a
+                    complete balance sheet.
+                  </p>
+                )}
+                <GlPnlMonthSelector year={statementYear} years={years} month={clampedMonth} />
+                <GlIncomeStatementTable
+                  businessName={glPnl.businessName}
+                  monthLabel={glPnl.monthLabel}
+                  rows={glPnl.rows}
+                />
+              </div>
+            ) : null}
+
+            {section === "balance" && glBalance ? (
+              <BalanceSheetTable
+                sheet={glBalance}
+                balanced={glBalance.balanced}
+                footnote="Prepared from posted general ledger journals. Assets should equal liabilities plus equity (including current net income)."
               />
             ) : null}
 
-            {section === "balance" && balanceSheet ? (
-              <BalanceSheetTable sheet={balanceSheet} />
+            {section === "trial" && trial ? (
+              <div className="stack">
+                <TrialBalanceTable
+                  businessName={businessName}
+                  asOfLabel={trialAsOf}
+                  rows={trial.rows}
+                  totalDebit={trial.totalDebit}
+                  totalCredit={trial.totalCredit}
+                  balanced={trial.balanced}
+                />
+                <PeriodCloseForm defaultPeriod={closePeriodDefault} />
+              </div>
             ) : null}
 
-            {section === "supply" && supplyRef ? (
+            {section === "suppliers" && supplyRef ? (
               <SupplyReferenceSection data={supplyRef} />
             ) : null}
 

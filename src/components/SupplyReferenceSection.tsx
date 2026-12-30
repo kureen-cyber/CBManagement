@@ -21,9 +21,9 @@ export function SupplyReferenceSection({ data }: { data: SupplyReferenceData }) 
   return (
     <div className="stack">
       <p className="muted" style={{ margin: 0, fontSize: "0.88rem", lineHeight: 1.45 }}>
-        Supply is <strong>reference and forecasting</strong> only. Catalog costs and purchase logs
-        here do not create expenses, bank outflows, or income-statement lines. Record real supplier
-        payments under <Link href="/payments">Payments</Link>.
+        Suppliers are <strong>reference and forecasting</strong> only. Catalog costs and purchase
+        logs here do not create expenses, bank outflows, or income-statement lines. Record real
+        supplier payments under <Link href="/payments">Payments</Link>.
       </p>
 
       <div className="kpi-grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>

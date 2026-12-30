@@ -170,6 +170,21 @@ async function settleDeferredPayables() {
   return { payables: payables.length, settled, unmatched };
 }
 
+async function markQuoteConversionExpensesUnpaid() {
+  const result = await prisma.expense.updateMany({
+    where: {
+      sourceQuotationId: { not: null },
+      paymentId: null,
+      paid: true,
+    },
+    data: {
+      paid: false,
+      paymentMethod: "UNPAID",
+    },
+  });
+  return { markedUnpaid: result.count };
+}
+
 async function main() {
   console.log("Linking supplier payment companion expenses…");
   const supplier = await linkSupplierPaymentExpenses();
@@ -182,6 +197,10 @@ async function main() {
   console.log("Settling deferred payables that already have payments…");
   const ap = await settleDeferredPayables();
   console.log(ap);
+
+  console.log("Marking quote-conversion equipment expenses as unpaid (accrual, not cash)…");
+  const quote = await markQuoteConversionExpensesUnpaid();
+  console.log(quote);
 
   console.log("Done — no rows deleted.");
 }

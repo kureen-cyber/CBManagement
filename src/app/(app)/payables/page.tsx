@@ -16,7 +16,7 @@ export default async function PayablesPage() {
     <div className="stack">
       <PageHeader
         title="Payables"
-        description="Amounts owed to suppliers from purchase records and deferred outgoing payments."
+        description="Amounts owed: unpaid expenses and deferred supplier payments."
         actions={
           <Link className="btn btn-secondary" href="/suppliers">
             Suppliers
@@ -28,7 +28,7 @@ export default async function PayablesPage() {
         <div className="label">Total payables</div>
         <div className="value money">{formatTTD(total)}</div>
         <p className="muted" style={{ margin: "0.5rem 0 0", fontSize: "0.85rem" }}>
-          Based on supplier purchases logged in the system.
+          Unpaid expenses and deferred supplier bills. Supply catalog logs are not payables.
         </p>
       </Panel>
 
@@ -46,7 +46,11 @@ export default async function PayablesPage() {
             {payables.map((row) => (
               <tr key={row.id}>
                 <td>
-                  <Link href={`/suppliers/${row.supplierId}`}>{row.supplierName}</Link>
+                  {row.supplierId ? (
+                    <Link href={`/suppliers/${row.supplierId}`}>{row.supplierName}</Link>
+                  ) : (
+                    row.supplierName
+                  )}
                 </td>
                 <td>{row.description}</td>
                 <td>{formatAppDate(row.purchasedAt)}</td>
@@ -56,7 +60,7 @@ export default async function PayablesPage() {
             {payables.length === 0 ? (
               <tr>
                 <td colSpan={4} className="muted">
-                  No payables recorded yet — log supplier purchases to track amounts owed.
+                  No payables yet — unpaid expenses and deferred supplier payments appear here.
                 </td>
               </tr>
             ) : null}

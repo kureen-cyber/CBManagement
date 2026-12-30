@@ -58,6 +58,12 @@ type ExpenseRow = {
   description: string | null;
   amount: number;
   jobNumber: string | null;
+  jobId: string | null;
+  supplierId: string | null;
+  supplierName: string | null;
+  paid: boolean;
+  paymentMethod: string;
+  paymentId: string | null;
   receiptData: string | null;
 };
 
@@ -218,9 +224,10 @@ export function PaymentsWorkspace({
 
       {direction === "outgoing" ? (
         <ExpensesClient
-          showAddForm={false}
+          showAddForm
           title="Operational expenses"
           jobs={jobs}
+          suppliers={suppliers}
           expenses={expenses}
           categorySuggestions={categorySuggestions}
         />

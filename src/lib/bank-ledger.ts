@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { isOwnerDrawingPayment, isSalaryPayment } from "@/lib/owner-drawings";
+import { fetchGlCashLedger } from "@/lib/ledger";
 
 export type BankMovement = {
   id: string;
@@ -42,16 +43,30 @@ export function categorizeOutflow(category: string, source: "expense" | "purchas
 }
 
 export async function fetchBankLedger(companyId: string): Promise<BankLedger> {
+  const posted = await prisma.journalEntry.count({
+    where: { companyId, reversedAt: null },
+  });
+  if (posted > 0) {
+    return fetchGlCashLedger(companyId);
+  }
+
   // Cash movements only — supply-log purchases are reference/forecast and are excluded.
   // Expenses linked to a Payment are P&L companions; cash is counted once on the payment.
   const [payments, expenses, posSales] = await Promise.all([
     prisma.payment.findMany({
       where: { companyId },
-      include: { customer: true, invoice: true, sale: true, employee: true, supplier: true },
+      include: {
+        customer: true,
+        invoice: true,
+        sale: true,
+        employee: true,
+        supplier: true,
+        linkedExpense: { select: { id: true } },
+      },
       orderBy: { paidAt: "asc" },
     }),
     prisma.expense.findMany({
-      where: { companyId, paymentId: null },
+      where: { companyId, paymentId: null, paid: true },
       orderBy: { date: "asc" },
     }),
     prisma.sale.findMany({
@@ -82,7 +97,9 @@ export async function fetchBankLedger(companyId: string): Promise<BankLedger> {
     const ownerDrawing = isOwnerDrawingPayment(p);
     const salary = isSalaryPayment(p);
     const supplierOut = Boolean(p.supplierId);
-    const isOut = salary || supplierOut;
+    const expenseOut =
+      Boolean(p.linkedExpense) || String(p.notes || "").startsWith("Expense —");
+    const isOut = salary || supplierOut || expenseOut;
     const employeeName = p.employee
       ? `${p.employee.firstName} ${p.employee.lastName}`.trim()
       : null;
@@ -98,6 +115,8 @@ export async function fetchBankLedger(companyId: string): Promise<BankLedger> {
             : "Salary payment"
           : supplierOut
             ? `Supplier payment — ${p.supplier?.name || "Supplier"}`
+            : expenseOut
+              ? p.notes || "Expense"
             : p.invoice
               ? `Payment — invoice ${p.invoice.number}`
               : p.sale
@@ -110,7 +129,7 @@ export async function fetchBankLedger(companyId: string): Promise<BankLedger> {
         ? "drawings"
         : salary
           ? "expenses"
-          : supplierOut
+          : supplierOut || expenseOut
             ? "expenses"
             : "Payment received",
     });

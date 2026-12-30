@@ -112,6 +112,10 @@ model Company {
   supplierItems                        SupplierItem[]
   supplierPurchases                    SupplierPurchase[]
   variableNames                        VariableNameCatalog[]
+  accounts                             Account[]
+  journalEntries                       JournalEntry[]
+  auditEvents                          AuditEvent[]
+  accountingPeriods                    AccountingPeriod[]
 }
 
 /// Physical or logical location under a company (POS settings are per store).
@@ -679,6 +683,8 @@ model Expense {
   sourceQuotationId String?
   /// When set, cash already counted on this Payment — keep expense for P&L category only
   paymentId         String?   @unique
+  /// False = accrued (P&L + payables, not bank). Existing rows default paid.
+  paid              Boolean   @default(true)
   company           Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
   customer          Customer? @relation(fields: [customerId], references: [id])
   job               Job?      @relation(fields: [jobId], references: [id])
@@ -753,4 +759,80 @@ model SaleLine {
   variantLabel String?
   product      Product? @relation(fields: [productId], references: [id])
   sale         Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+}
+
+/// Chart of accounts — double-entry books
+model Account {
+  id        String        @id @default(cuid())
+  companyId String
+  code      String
+  name      String
+  /// ASSET | LIABILITY | EQUITY | REVENUE | EXPENSE
+  type      String
+  /// Stable key for posting (cash, ar, inventory, …)
+  systemKey String
+  createdAt DateTime      @default(now())
+  company   Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lines     JournalLine[]
+
+  @@unique([companyId, code])
+  @@unique([companyId, systemKey])
+  @@index([companyId])
+}
+
+model JournalEntry {
+  id          String        @id @default(cuid())
+  companyId   String
+  date        DateTime
+  memo        String
+  sourceType  String
+  sourceId    String
+  actorUserId String?
+  createdAt   DateTime      @default(now())
+  reversedAt  DateTime?
+  company     Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lines       JournalLine[]
+
+  @@index([companyId, date])
+  @@index([companyId, sourceType, sourceId])
+}
+
+model JournalLine {
+  id        String       @id @default(cuid())
+  entryId   String
+  accountId String
+  debit     Int          @default(0)
+  credit    Int          @default(0)
+  memo      String?
+  entry     JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account   Account      @relation(fields: [accountId], references: [id])
+
+  @@index([accountId])
+}
+
+model AuditEvent {
+  id         String   @id @default(cuid())
+  companyId  String
+  actorUserId String?
+  action     String
+  entityType String
+  entityId   String
+  details    String?
+  createdAt  DateTime @default(now())
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+  @@index([entityType, entityId])
+}
+
+model AccountingPeriod {
+  id        String    @id @default(cuid())
+  companyId String
+  /// YYYY-MM
+  periodKey String
+  closedAt  DateTime?
+  closedBy  String?
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, periodKey])
 }

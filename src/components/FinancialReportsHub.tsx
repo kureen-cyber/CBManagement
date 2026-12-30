@@ -3,15 +3,16 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-export type FinancialSection = "income" | "balance" | "supply" | "employee" | "bank";
+export type FinancialSection = "income" | "balance" | "trial" | "suppliers" | "employee" | "bank";
 
 const ACCOUNTING_SECTIONS: { id: FinancialSection; label: string }[] = [
   { id: "income", label: "Income Statement" },
   { id: "balance", label: "Balance Sheet" },
+  { id: "trial", label: "Trial Balance" },
 ];
 
 const REFERENCE_SECTIONS: { id: FinancialSection; label: string }[] = [
-  { id: "supply", label: "Supply" },
+  { id: "suppliers", label: "Suppliers" },
   { id: "employee", label: "Employee" },
   { id: "bank", label: "Bank" },
 ];
@@ -91,7 +92,7 @@ export function FinancialReportsHub({
         <div className="financial-reports-content">{children}</div>
       ) : (
         <p className="muted" style={{ margin: 0, fontSize: "0.9rem" }}>
-          Choose an accounting report, or open Supply, Employee, or Bank for reference and
+          Choose an accounting report, or open Suppliers, Employee, or Bank for reference and
           forecasting.
         </p>
       )}

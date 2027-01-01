@@ -73,6 +73,14 @@ export function isBuiltInSupplyType(type: string): boolean {
   return SUPPLY_TYPES.some((t) => t.value === type);
 }
 
+/** Methods for expenses and outgoing Payments (salary, supplier, operational). */
+export const OUTGOING_PAYMENT_METHODS: { value: string; label: string }[] = [
+  { value: "CASH", label: "Cash" },
+  { value: "BANK", label: "Bank transfer" },
+  { value: "CHEQUE", label: "Cheque" },
+  { value: "CARD", label: "Card" },
+];
+
 /** Suggestion chips only — users can type any expense category. */
 export const EXPENSE_CATEGORIES = [
   "Materials",

@@ -8,6 +8,7 @@ import { CategoryInput } from "@/components/CategoryInput";
 import { formatTTD, fromCents } from "@/lib/money";
 import { Panel } from "@/components/ui";
 import { formatAppDate, appDateInputValue, appTodayIsoDate } from "@/lib/timezone";
+import { OUTGOING_PAYMENT_METHODS } from "@/lib/constants";
 
 type ExpenseRow = {
   id: string;
@@ -173,9 +174,11 @@ export function ExpensesClient({
               <label className="field">
                 Payment method
                 <select name="paymentMethod" defaultValue="CASH">
-                  <option value="CASH">Cash</option>
-                  <option value="BANK">Bank</option>
-                  <option value="CARD">Card</option>
+                  {OUTGOING_PAYMENT_METHODS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
                 </select>
               </label>
             ) : null}
@@ -279,9 +282,11 @@ export function ExpensesClient({
                       <label className="field">
                         Payment method
                         <select name="paymentMethod" defaultValue={e.paid ? e.paymentMethod : "CASH"}>
-                          <option value="CASH">Cash</option>
-                          <option value="BANK">Bank</option>
-                          <option value="CARD">Card</option>
+                          {OUTGOING_PAYMENT_METHODS.map((m) => (
+                            <option key={m.value} value={m.value}>
+                              {m.label}
+                            </option>
+                          ))}
                         </select>
                       </label>
                       <label className="field full">

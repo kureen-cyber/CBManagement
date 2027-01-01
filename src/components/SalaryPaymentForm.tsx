@@ -9,6 +9,7 @@ import {
   OWNER_SYSTEM_ROLE,
 } from "@/lib/owner-drawings";
 import { appTodayIsoDate } from "@/lib/timezone";
+import { OUTGOING_PAYMENT_METHODS } from "@/lib/constants";
 
 type EmployeeOption = {
   id: string;
@@ -79,11 +80,11 @@ export function SalaryPaymentForm({ employees }: { employees: EmployeeOption[] }
       <label className="field">
         Method
         <select name="method" defaultValue="BANK">
-          <option value="BANK">Bank</option>
-          <option value="CASH">Cash</option>
-          <option value="CARD">Card</option>
-          <option value="DEBIT">Debit card</option>
-          <option value="CREDIT">Credit card</option>
+          {OUTGOING_PAYMENT_METHODS.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
         </select>
       </label>
       <label className="field">

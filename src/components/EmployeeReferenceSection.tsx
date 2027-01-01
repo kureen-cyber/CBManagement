@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import { formatAppDate } from "@/lib/timezone";
+import { ExcelExportButton } from "@/components/ExcelExportButton";
 
 export type EmployeeReferenceData = {
   employees: {
@@ -28,11 +29,49 @@ export type EmployeeReferenceData = {
 export function EmployeeReferenceSection({ data }: { data: EmployeeReferenceData }) {
   return (
     <div className="stack">
-      <p className="muted" style={{ margin: 0, fontSize: "0.88rem", lineHeight: 1.45 }}>
-        Employees are <strong>reference and forecasting</strong> only. Time clock and payslips do not
-        post wages to the income statement or bank. Generate payslips manually on each employee’s
-        page; record actual salary under <Link href="/payments">Payments</Link>.
-      </p>
+      <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+        <p className="muted" style={{ margin: 0, fontSize: "0.88rem", lineHeight: 1.45, flex: 1 }}>
+          Employees are <strong>reference and forecasting</strong> only. Time clock and payslips do not
+          post wages to the income statement or bank. Generate payslips manually on each employee’s
+          page; record actual salary under <Link href="/payments">Payments</Link>.
+        </p>
+        <ExcelExportButton
+          filename="cbmanagement-employee-reference"
+          sheets={[
+            {
+              name: "Employees",
+              headers: [
+                "Employee",
+                "Role",
+                "Active",
+                "Hourly rate (TTD)",
+                "Hours this month",
+                "Forecast pay (TTD)",
+                "Payslips",
+              ],
+              rows: data.employees.map((e) => [
+                e.name,
+                e.role,
+                e.active ? "yes" : "no",
+                fromCents(e.hourlyRate),
+                Number(e.hoursThisMonth.toFixed(2)),
+                fromCents(e.forecastPayCents),
+                e.payslipCount,
+              ]),
+            },
+            {
+              name: "Payslips",
+              headers: ["Employee", "Period start", "Period end", "Gross pay (TTD)"],
+              rows: data.recentPayslips.map((p) => [
+                p.employeeName,
+                formatAppDate(p.periodStart),
+                formatAppDate(p.periodEnd),
+                fromCents(p.grossPay),
+              ]),
+            },
+          ]}
+        />
+      </div>
 
       <div className="kpi-grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
         <div className="report-stat sea">

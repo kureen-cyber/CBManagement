@@ -2,8 +2,9 @@
 
 import { FormEvent, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import { formatAppDate } from "@/lib/timezone";
+import { ExcelExportButton } from "@/components/ExcelExportButton";
 import { MoneyMixDiagram } from "@/components/MoneyMixDiagram";
 import { saveMoneyMixPlan } from "@/app/actions/financial-reports";
 import type { BankLedger } from "@/lib/bank-ledger";
@@ -92,6 +93,21 @@ export function BankSection({
 
       {bankTab === "ledger" ? (
         <>
+          <div className="row" style={{ justifyContent: "flex-end" }}>
+            <ExcelExportButton
+              filename="cbmanagement-bank-ledger"
+              sheetName="Bank ledger"
+              headers={["Date", "Description", "Reference", "In (TTD)", "Out (TTD)", "Balance (TTD)"]}
+              rows={ledger.movements.map((m) => [
+                formatAppDate(m.date),
+                m.description,
+                m.reference,
+                m.type === "in" ? fromCents(m.amount) : "",
+                m.type === "out" ? fromCents(m.amount) : "",
+                fromCents(m.runningBalance),
+              ])}
+            />
+          </div>
           <div className="kpi-grid" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
             <div className="report-stat sea">
               <div className="label">Bank balance</div>
@@ -143,11 +159,28 @@ export function BankSection({
         </>
       ) : (
         <>
-          <p className="muted" style={{ margin: 0, fontSize: "0.88rem" }}>
-            Forecasting only: set how you plan to allocate the current bank balance. Compare your
-            plan (left) with actual recorded spending (right). Saving a plan does not move money or
-            create expenses.
-          </p>
+          <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+            <p className="muted" style={{ margin: 0, fontSize: "0.88rem", flex: 1 }}>
+              Forecasting only: set how you plan to allocate the current bank balance. Compare your
+              plan (left) with actual recorded spending (right). Saving a plan does not move money or
+              create expenses.
+            </p>
+            <ExcelExportButton
+              filename="cbmanagement-money-mix"
+              sheets={[
+                {
+                  name: "Planned",
+                  headers: ["Bucket", "Percent", "Amount (TTD)"],
+                  rows: plannedSlices.map((s) => [s.label, s.pct, fromCents(s.amount)]),
+                },
+                {
+                  name: "Actual spending",
+                  headers: ["Bucket", "Percent", "Amount (TTD)"],
+                  rows: actualSlices.map((s) => [s.label, s.pct, fromCents(s.amount)]),
+                },
+              ]}
+            />
+          </div>
 
           <form className="money-mix-form" onSubmit={onSavePlan}>
             <div className="money-mix-inputs">

@@ -465,9 +465,9 @@ function ReportActions({
             rows,
           })
         }
-        aria-label={`Export ${title} report`}
+        aria-label={`Download ${title} Excel`}
       >
-        Export report
+        Download Excel
       </button>
       <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
         Print
@@ -723,10 +723,32 @@ export function ReportsDashboard({
 
       {tab === "overview" ? (
         <Panel className="report-tab-panel">
-          <h3>Overview</h3>
-          <p className="muted">
-            Estimated net profit this period: <strong className="money">{formatTTD(data.profit)}</strong>
-          </p>
+          <div
+            className="row"
+            style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem", flexWrap: "wrap" }}
+          >
+            <div>
+              <h3>Overview</h3>
+              <p className="muted">
+                Estimated net profit this period: <strong className="money">{formatTTD(data.profit)}</strong>
+              </p>
+            </div>
+            <ReportActions
+              title="Overview"
+              filename={reportFileSlug(periodLabel, "overview")}
+              sheetName="Overview"
+              headers={["Metric", "Amount (TTD)"]}
+              rows={[
+                ["POS revenue", fromCents(posRevenueWithAr)],
+                ["Service revenue", fromCents(serviceRevenueWithAr)],
+                ["Total revenue", fromCents(data.totalRevenue)],
+                ["Receivables", fromCents(data.receivables)],
+                ["Expenses", fromCents(data.expenses)],
+                ["Net profit", fromCents(data.profit)],
+                ...data.dailyEarnings.map((d) => [`Daily earnings ${d.label}`, fromCents(d.amount)]),
+              ]}
+            />
+          </div>
           <div className="kpi-grid" style={{ marginTop: "1rem" }}>
             <div className="report-stat sea">
               <div className="label">Total revenue</div>
@@ -750,8 +772,27 @@ export function ReportsDashboard({
 
       {tab === "income" ? (
         <Panel className="report-tab-panel">
-          <h3>Income</h3>
-          <p className="muted">POS and service income for this period.</p>
+          <div
+            className="row"
+            style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem", flexWrap: "wrap" }}
+          >
+            <div>
+              <h3>Income</h3>
+              <p className="muted">POS and service income for this period.</p>
+            </div>
+            <ReportActions
+              title="Income"
+              filename={reportFileSlug(periodLabel, "income")}
+              sheetName="Income"
+              headers={["Source", "Category", "Kind", "Amount (TTD)"]}
+              rows={[
+                ["POS income", "", "", fromCents(data.pos)],
+                ["Service invoices", "", "", fromCents(data.serviceBilled)],
+                ["Total income", "", "", fromCents(data.totalRevenue)],
+                ...data.incomeByCategory.map((r) => ["Income by category", r.category, r.kind, fromCents(r.amount)]),
+              ]}
+            />
+          </div>
           <div className="kpi-grid" style={{ marginTop: "0.75rem", gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
             <div className="report-stat blue">
               <div className="label">POS income</div>
@@ -955,8 +996,27 @@ export function ReportsDashboard({
 
       {tab === "pos" ? (
         <Panel className="report-tab-panel">
-          <h3>Point of sale</h3>
-          <p className="muted">Counter sales this period, including fixed-price services sold on POS.</p>
+          <div
+            className="row"
+            style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem", flexWrap: "wrap" }}
+          >
+            <div>
+              <h3>Point of sale</h3>
+              <p className="muted">Counter sales this period, including fixed-price services sold on POS.</p>
+            </div>
+            <ReportActions
+              title="POS"
+              filename={reportFileSlug(periodLabel, "pos")}
+              sheetName="POS"
+              headers={["Metric", "Amount (TTD)"]}
+              rows={[
+                ["POS total", fromCents(data.pos)],
+                ["Retail items", fromCents(data.posRetail)],
+                ["Services on POS", fromCents(data.posService)],
+                ...data.paymentMethods.map((m) => [`Payment · ${m.method}`, fromCents(m.amount)]),
+              ]}
+            />
+          </div>
           <div className="kpi-grid" style={{ marginTop: "0.75rem", gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
             <div className="report-stat blue">
               <div className="label">POS total</div>
@@ -1221,11 +1281,32 @@ export function ReportsDashboard({
 
       {tab === "receipts" ? (
         <Panel className="report-tab-panel">
-          <h3>Receipts</h3>
-          <p className="muted">
-            Completed POS receipts for <strong>{periodLabel}</strong>. Missing employee defaults to
-            Manager; missing customer defaults to Walk-in customer.
-          </p>
+          <div
+            className="row"
+            style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem", flexWrap: "wrap" }}
+          >
+            <div>
+              <h3>Receipts</h3>
+              <p className="muted">
+                Completed POS receipts for <strong>{periodLabel}</strong>. Missing employee defaults to
+                Manager; missing customer defaults to Walk-in customer.
+              </p>
+            </div>
+            <ReportActions
+              title="Receipts"
+              filename={reportFileSlug(periodLabel, "receipts")}
+              sheetName="Receipts"
+              headers={["Date", "Receipt number", "Employee", "Customer", "Type", "Total (TTD)"]}
+              rows={filteredReceipts.map((r) => [
+                formatAppDate(r.soldAt),
+                r.number,
+                r.employeeDisplay,
+                r.customerDisplay,
+                r.type,
+                fromCents(r.total),
+              ])}
+            />
+          </div>
           <SearchBar
             value={receiptQuery}
             onChange={setReceiptQuery}
@@ -1394,11 +1475,34 @@ export function ReportsDashboard({
 
       {tab === "refunds" ? (
         <Panel className="report-tab-panel">
-          <h3>Refunds</h3>
-          <p className="muted">
-            Refund receipts issued in <strong>{periodLabel}</strong>. Voided sales are excluded
-            entirely (not listed here).
-          </p>
+          <div
+            className="row"
+            style={{ justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem", flexWrap: "wrap" }}
+          >
+            <div>
+              <h3>Refunds</h3>
+              <p className="muted">
+                Refund receipts issued in <strong>{periodLabel}</strong>. Voided sales are excluded
+                entirely (not listed here).
+              </p>
+            </div>
+            <ReportActions
+              title="Refunds"
+              filename={reportFileSlug(periodLabel, "refunds")}
+              sheetName="Refunds"
+              headers={["Date", "Receipt", "Item", "Category", "Type", "Qty", "Method", "Amount (TTD)"]}
+              rows={filteredRefunds.map((r) => [
+                formatAppDateTime(new Date(r.soldAt)),
+                r.saleNumber,
+                r.description,
+                r.category,
+                r.isService ? "Service" : "Retail",
+                r.quantity,
+                r.method,
+                fromCents(r.lineTotal),
+              ])}
+            />
+          </div>
           <div className="kpi-grid sales-summary-kpis" style={{ marginTop: "0.85rem" }}>
             <div className="report-stat accent">
               <div className="label">Refund total</div>

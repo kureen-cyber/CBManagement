@@ -1,5 +1,6 @@
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import type { GlPnlRow } from "@/lib/ledger";
+import { ExcelExportButton } from "@/components/ExcelExportButton";
 
 export function GlIncomeStatementTable({
   businessName,
@@ -13,7 +14,19 @@ export function GlIncomeStatementTable({
   return (
     <div className="stack income-statement" id="gl-income-statement">
       <div className="income-statement-header">
-        <div className="income-statement-business">{businessName}</div>
+        <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+          <div className="income-statement-business">{businessName}</div>
+          <ExcelExportButton
+            filename={`cbmanagement-income-statement-${monthLabel}`}
+            sheetName="Income statement"
+            headers={["Kind", "Line", "Amount (TTD)"]}
+            rows={rows.map((row) => [
+              row.kind,
+              row.label,
+              row.kind === "section" ? "" : fromCents(row.amount),
+            ])}
+          />
+        </div>
         <h3>Income Statement — {monthLabel}</h3>
         <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.88rem" }}>
           Posted general ledger (accrual)

@@ -22,6 +22,7 @@ import {
   VariableOptionsEditor,
   type VarDraft,
 } from "@/components/VariableOptionsEditor";
+import { InventoryExcelActions } from "@/components/InventoryExcelActions";
 
 export type InventoryProduct = {
   id: string;
@@ -465,6 +466,7 @@ export function InventoryClient({
           Search
         </button>
       </div>
+      {canManage ? <InventoryExcelActions products={products} /> : null}
       {showSearch ? (
         <input
           className="report-search"

@@ -882,6 +882,182 @@ export async function updateProduct(formData: FormData) {
   return mapProductResponse(product);
 }
 
+export async function importInventoryFromExcel(formData: FormData) {
+  const { companyId } = await requireCompany();
+  const access = await requireInventoryManageAccess(companyId);
+  if ("error" in access) return { error: access.error };
+
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size === 0) {
+    return { error: "Choose an Excel or CSV file to upload" };
+  }
+  if (file.size > 4 * 1024 * 1024) {
+    return { error: "Inventory file must be 4MB or smaller" };
+  }
+
+  const { parseInventoryWorkbook } = await import("@/lib/inventory-import");
+  let rows;
+  try {
+    rows = parseInventoryWorkbook(new Uint8Array(await file.arrayBuffer()), file.name);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not read the spreadsheet" };
+  }
+  if (!rows.length) return { error: "No inventory rows found in the file" };
+
+  const existing = await prisma.product.findMany({
+    where: { companyId },
+    include: { variables: { orderBy: { sortOrder: "asc" } } },
+  });
+  const bySku = new Map<string, (typeof existing)[number]>();
+  const byName = new Map<string, (typeof existing)[number][]>();
+  for (const p of existing) {
+    if (p.sku) bySku.set(p.sku.toUpperCase(), p);
+    for (const v of p.variables) {
+      for (const o of parseVariableOptions(v.options)) {
+        if (o.sku) bySku.set(o.sku.toUpperCase(), p);
+      }
+    }
+    const key = p.name.trim().toLowerCase();
+    const list = byName.get(key) || [];
+    list.push(p);
+    byName.set(key, list);
+  }
+
+  const usedSkus = await usedInventorySkus(companyId);
+  let created = 0;
+  let updated = 0;
+  const errors: string[] = [];
+
+  for (const row of rows) {
+    try {
+      const match =
+        (row.sku && bySku.get(row.sku.toUpperCase())) ||
+        (byName.get(row.name.trim().toLowerCase())?.length === 1
+          ? byName.get(row.name.trim().toLowerCase())![0]
+          : undefined);
+
+      await ensureCategoryOnActiveStore(companyId, row.category);
+      const sku =
+        row.sku || match?.sku || (await nextSku(companyId));
+      const variables = assignOptionSkus(sku, row.variables, usedSkus);
+      const optionStockTotal = hasOptionStock(variables) ? sumOptionStock(variables) : null;
+      const isService = row.isService;
+      const variablePrice =
+        row.variablePrice || (!isService && row.unitPriceCents <= 0);
+      const nextStock = isService
+        ? 0
+        : optionStockTotal != null
+          ? optionStockTotal
+          : row.stockQty;
+
+      if (!match) {
+        const product = await prisma.product.create({
+          data: {
+            companyId,
+            name: row.name,
+            sku,
+            category: row.category,
+            unit: row.unit,
+            unitCost: row.unitCostCents,
+            unitPrice: variablePrice ? 0 : row.unitPriceCents,
+            variablePrice,
+            minStock: row.minStock,
+            stockQty: nextStock,
+            trackStock: isService ? false : row.trackStock,
+            isService,
+            variables: {
+              create: variables.map((v, i) => ({
+                name: v.name,
+                options: serializeVariableOptions(v.options),
+                sortOrder: i,
+              })),
+            },
+          },
+          include: { variables: true },
+        });
+        if (!isService && nextStock !== 0) {
+          await prisma.stockMovement.create({
+            data: {
+              productId: product.id,
+              type: "OPENING",
+              quantity: nextStock,
+              unitCost: effectiveProductUnitCost(product, variables),
+              notes: "Opening stock (Excel import)",
+            },
+          });
+        }
+        bySku.set(sku.toUpperCase(), product);
+        const nameList = byName.get(row.name.trim().toLowerCase()) || [];
+        nameList.push(product);
+        byName.set(row.name.trim().toLowerCase(), nameList);
+        created += 1;
+      } else {
+        const prevStock = match.stockQty;
+        const product = await prisma.$transaction(async (tx) => {
+          await tx.productVariable.deleteMany({ where: { productId: match.id } });
+          return tx.product.update({
+            where: { id: match.id },
+            data: {
+              name: row.name,
+              sku,
+              category: row.category,
+              unit: row.unit,
+              unitCost: row.unitCostCents,
+              unitPrice: variablePrice ? 0 : row.unitPriceCents,
+              variablePrice,
+              minStock: row.minStock,
+              trackStock: isService ? false : row.trackStock,
+              isService,
+              stockQty: nextStock,
+              variables: {
+                create: variables.map((v, i) => ({
+                  name: v.name,
+                  options: serializeVariableOptions(v.options),
+                  sortOrder: i,
+                })),
+              },
+            },
+            include: { variables: true },
+          });
+        });
+        const delta = nextStock - prevStock;
+        if (!isService && delta !== 0) {
+          await prisma.stockMovement.create({
+            data: {
+              productId: match.id,
+              type: "ADJUSTMENT",
+              quantity: delta,
+              unitCost: row.unitCostCents || match.unitCost,
+              notes: "Stock updated from Excel import",
+            },
+          });
+        }
+        bySku.set(sku.toUpperCase(), product);
+        updated += 1;
+      }
+
+      for (const v of variables) {
+        await prisma.variableNameCatalog
+          .upsert({
+            where: { companyId_name: { companyId, name: v.name } },
+            create: { companyId, name: v.name },
+            update: {},
+          })
+          .catch(() => null);
+      }
+    } catch (err) {
+      errors.push(`${row.name}: ${err instanceof Error ? err.message : "Could not save"}`);
+    }
+  }
+
+  revalidatePath("/inventory");
+  revalidatePath("/pos");
+  revalidatePath("/reports");
+  revalidatePath("/");
+
+  return { created, updated, errors };
+}
+
 export async function adjustProductStock(formData: FormData) {
   const { companyId } = await requireCompany();
   const access = await requireStockAdjustAccess(companyId);

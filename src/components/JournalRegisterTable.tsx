@@ -1,5 +1,6 @@
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import { formatAppDate } from "@/lib/timezone";
+import { ExcelExportButton } from "@/components/ExcelExportButton";
 
 type JournalRow = {
   id: string;
@@ -22,7 +23,25 @@ export function JournalRegisterTable({
   return (
     <div className="stack income-statement" id="journal-register">
       <div className="income-statement-header">
-        <div className="income-statement-business">{businessName}</div>
+        <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+          <div className="income-statement-business">{businessName}</div>
+          <ExcelExportButton
+            filename="cbmanagement-journal-register"
+            sheetName="Journals"
+            headers={["Date", "Memo", "Source", "Account code", "Account", "Debit (TTD)", "Credit (TTD)"]}
+            rows={entries.flatMap((e) =>
+              e.lines.map((l) => [
+                formatAppDate(e.date),
+                e.memo,
+                e.sourceType,
+                l.code,
+                l.name,
+                l.debit ? fromCents(l.debit) : "",
+                l.credit ? fromCents(l.credit) : "",
+              ]),
+            )}
+          />
+        </div>
         <h3 style={{ margin: "0.35rem 0 0" }}>Journal register</h3>
         <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.88rem" }}>
           Current posted journals, newest first. Reversed entries are kept in the ledger but hidden

@@ -119,7 +119,7 @@ export default async function PosPage() {
         actions={
           access.canManageInventory ? (
             <a className="btn btn-secondary" href="/api/inventory/export">
-              Export stock CSV
+              Export stock Excel
             </a>
           ) : undefined
         }

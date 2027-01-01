@@ -1,5 +1,6 @@
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import type { TrialBalanceRow } from "@/lib/ledger";
+import { ExcelExportButton } from "@/components/ExcelExportButton";
 
 export function TrialBalanceTable({
   rows,
@@ -19,7 +20,20 @@ export function TrialBalanceTable({
   return (
     <div className="stack income-statement">
       <div className="income-statement-header">
-        <div className="income-statement-business">{businessName}</div>
+        <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+          <div className="income-statement-business">{businessName}</div>
+          <ExcelExportButton
+            filename={`cbmanagement-trial-balance-${asOfLabel}`}
+            sheetName="Trial balance"
+            headers={["Code", "Account", "Type", "Debit (TTD)", "Credit (TTD)"]}
+            rows={[
+              ...rows
+                .filter((r) => r.debit > 0 || r.credit > 0)
+                .map((r) => [r.code, r.name, r.type, fromCents(r.debit), fromCents(r.credit)]),
+              ["", "Totals", "", fromCents(totalDebit), fromCents(totalCredit)],
+            ]}
+          />
+        </div>
         <h3 style={{ margin: "0.35rem 0 0" }}>Trial Balance</h3>
         <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.88rem" }}>
           As at {asOfLabel}

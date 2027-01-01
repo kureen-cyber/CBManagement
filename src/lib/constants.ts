@@ -88,6 +88,8 @@ export const EXPENSE_CATEGORIES = [
   "Subscription",
   "Bank charges",
   "Loan Principal Payment",
+  "Loan Interest",
+  "VAT payment",
   "Capital Purchase",
   "Reserve and/or Escrow",
   "Owner's Withdrawal",

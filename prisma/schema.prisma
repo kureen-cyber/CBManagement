@@ -89,6 +89,14 @@ model Company {
   incomeStatementOpeningInventoryCents Int                   @default(0)
   /// Owner-entered reserve/escrow already held at setup (cents)
   incomeStatementReserveCents          Int                   @default(0)
+  /// Outstanding customer invoices at books start (cents)
+  incomeStatementArCents               Int                   @default(0)
+  /// Outstanding supplier bills at books start (cents)
+  incomeStatementApCents               Int                   @default(0)
+  /// Remaining loan principal at books start (cents)
+  incomeStatementLoanCents             Int                   @default(0)
+  /// VAT/tax still owed at books start (cents)
+  incomeStatementVatCents              Int                   @default(0)
   /// When set, income statement auto-calcs from the 1st of this month (Trinidad time)
   incomeStatementSetAt                 DateTime?
   incomeStatementStartAt               DateTime?

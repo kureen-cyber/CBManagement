@@ -8,6 +8,7 @@ import { receiptFooterText } from "@/lib/settings";
 import { DocumentBranding } from "@/components/DocumentBranding";
 import { InvoiceDetailTabs } from "@/components/InvoiceDetailTabs";
 import { EditInvoiceButton } from "@/components/EditInvoiceButton";
+import { VoidInvoiceButton } from "@/components/VoidInvoiceButton";
 import { PageHeader, Panel, StatusBadge } from "@/components/ui";
 import { PrintButton } from "@/components/PrintButton";
 import { EmailDocumentButton } from "@/components/EmailDocumentButton";
@@ -166,6 +167,8 @@ export default async function InvoiceViewPage({
             {invoice.status !== "VOID" && invoice.status !== "CANCELLED" ? (
               <EditInvoiceButton
                 size="md"
+                taxEnabled={company.taxEnabled !== false}
+                vatRate={company.vatRate ?? 0.125}
                 invoice={{
                   id: invoice.id,
                   number: invoice.number,
@@ -184,6 +187,11 @@ export default async function InvoiceViewPage({
                   })),
                 }}
               />
+            ) : null}
+            {invoice.status !== "VOID" &&
+            invoice.status !== "CANCELLED" &&
+            invoice.amountPaid <= 0 ? (
+              <VoidInvoiceButton invoiceId={invoice.id} number={invoice.number} />
             ) : null}
             <PrintButton enabled={canPrint} />
             <EmailDocumentButton

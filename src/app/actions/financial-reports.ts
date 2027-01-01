@@ -2,7 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { requireCompany } from "@/lib/company";
-import { closeAccountingPeriod, postOpeningBalances } from "@/lib/ledger";
+import {
+  closeAccountingPeriod,
+  postOpeningBalances,
+  reopenAccountingPeriod,
+} from "@/lib/ledger";
 import { sendEmail } from "@/lib/email";
 import { isValidEmail } from "@/lib/document-email";
 import { formatTTD, toCents } from "@/lib/money";
@@ -42,19 +46,40 @@ function buildIncomeStatementHtml(opts: {
 </body></html>`;
 }
 
+function nonNegCents(value: unknown) {
+  const n = toCents(Number(value) || 0);
+  if (n < 0) throw new Error("Opening amounts cannot be negative");
+  return n;
+}
+
 export async function setIncomeStatement(input: {
   cashOnHand: number;
   reserveEscrow: number;
+  accountsReceivable?: number;
+  accountsPayable?: number;
+  loanPrincipal?: number;
+  vatPayable?: number;
 }) {
   const { companyId, company, user } = await requireCompany();
   if (incomeStatementSetupFromCompany(company)) {
     return { error: "Income statement is already set for this company" };
   }
 
-  const cashOnHandCents = toCents(Number(input.cashOnHand) || 0);
-  const reserveCents = toCents(Number(input.reserveEscrow) || 0);
-  if (cashOnHandCents < 0 || reserveCents < 0) {
-    return { error: "Cash on hand and reserve cannot be negative" };
+  let cashOnHandCents: number;
+  let reserveCents: number;
+  let arCents: number;
+  let apCents: number;
+  let loanCents: number;
+  let vatCents: number;
+  try {
+    cashOnHandCents = nonNegCents(input.cashOnHand);
+    reserveCents = nonNegCents(input.reserveEscrow);
+    arCents = nonNegCents(input.accountsReceivable);
+    apCents = nonNegCents(input.accountsPayable);
+    loanCents = nonNegCents(input.loanPrincipal);
+    vatCents = nonNegCents(input.vatPayable);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Invalid opening amounts" };
   }
 
   const setAt = new Date();
@@ -73,17 +98,29 @@ export async function setIncomeStatement(input: {
       incomeStatementCashOnHandCents: cashOnHandCents,
       incomeStatementReserveCents: reserveCents,
       incomeStatementOpeningInventoryCents: openingInventoryCents,
+      incomeStatementArCents: arCents,
+      incomeStatementApCents: apCents,
+      incomeStatementLoanCents: loanCents,
+      incomeStatementVatCents: vatCents,
     },
   });
 
-  await postOpeningBalances({
-    companyId,
-    cash: cashOnHandCents,
-    inventory: openingInventoryCents,
-    reserve: reserveCents,
-    date: startAt,
-    actorUserId: user.id,
-  });
+  try {
+    await postOpeningBalances({
+      companyId,
+      cash: cashOnHandCents,
+      inventory: openingInventoryCents,
+      reserve: reserveCents,
+      ar: arCents,
+      ap: apCents,
+      loan: loanCents,
+      vat: vatCents,
+      date: startAt,
+      actorUserId: user.id,
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not post opening balances" };
+  }
 
   revalidatePath("/financial-reports");
   return {
@@ -91,6 +128,70 @@ export async function setIncomeStatement(input: {
     startLabel: formatAppMonthYear(startAt),
     openingInventoryCents,
   };
+}
+
+export async function updateOpeningBalances(input: {
+  cashOnHand: number;
+  reserveEscrow: number;
+  accountsReceivable?: number;
+  accountsPayable?: number;
+  loanPrincipal?: number;
+  vatPayable?: number;
+}) {
+  const { companyId, company, user } = await requireCompany();
+  const setup = incomeStatementSetupFromCompany(company);
+  if (!setup) {
+    return { error: "Set the income statement before updating opening balances" };
+  }
+
+  let cashOnHandCents: number;
+  let reserveCents: number;
+  let arCents: number;
+  let apCents: number;
+  let loanCents: number;
+  let vatCents: number;
+  try {
+    cashOnHandCents = nonNegCents(input.cashOnHand);
+    reserveCents = nonNegCents(input.reserveEscrow);
+    arCents = nonNegCents(input.accountsReceivable);
+    apCents = nonNegCents(input.accountsPayable);
+    loanCents = nonNegCents(input.loanPrincipal);
+    vatCents = nonNegCents(input.vatPayable);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Invalid opening amounts" };
+  }
+
+  await prisma.company.update({
+    where: { id: companyId },
+    data: {
+      incomeStatementCashOnHandCents: cashOnHandCents,
+      incomeStatementReserveCents: reserveCents,
+      incomeStatementArCents: arCents,
+      incomeStatementApCents: apCents,
+      incomeStatementLoanCents: loanCents,
+      incomeStatementVatCents: vatCents,
+    },
+  });
+
+  try {
+    await postOpeningBalances({
+      companyId,
+      cash: cashOnHandCents,
+      inventory: company.incomeStatementOpeningInventoryCents,
+      reserve: reserveCents,
+      ar: arCents,
+      ap: apCents,
+      loan: loanCents,
+      vat: vatCents,
+      date: setup.startAt,
+      actorUserId: user.id,
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not post opening balances" };
+  }
+
+  revalidatePath("/financial-reports");
+  return { ok: true as const };
 }
 
 export async function emailIncomeStatement(input: {
@@ -163,6 +264,21 @@ export async function closeAccountingPeriodAction(periodKey: string) {
     });
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not close period" };
+  }
+  revalidatePath("/financial-reports");
+  return { ok: true as const };
+}
+
+export async function reopenAccountingPeriodAction(periodKey: string) {
+  const { companyId, user } = await requireCompany();
+  try {
+    await reopenAccountingPeriod({
+      companyId,
+      periodKey: String(periodKey || "").trim(),
+      reopenedBy: user.id,
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not reopen period" };
   }
   revalidatePath("/financial-reports");
   return { ok: true as const };

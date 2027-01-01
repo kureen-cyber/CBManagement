@@ -1,5 +1,6 @@
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import type { InventoryCountRow } from "@/lib/inventory-count";
+import { ExcelExportButton } from "@/components/ExcelExportButton";
 
 export function InventoryCountWorksheet({
   rows,
@@ -13,7 +14,36 @@ export function InventoryCountWorksheet({
   return (
     <div className="stack income-statement" id="inventory-count-worksheet">
       <div className="income-statement-header">
-        <div className="income-statement-business">{businessName}</div>
+        <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+          <div className="income-statement-business">{businessName}</div>
+          <ExcelExportButton
+            filename="cbmanagement-inventory-count"
+            sheetName="Inventory count"
+            headers={[
+              "Item",
+              "SKU",
+              "Variant",
+              "System qty",
+              "Unit cost (TTD)",
+              "System value (TTD)",
+              "Counted qty",
+              "Variance",
+            ]}
+            rows={[
+              ...rows.map((r) => [
+                r.name,
+                r.sku,
+                r.variant,
+                r.systemQty,
+                fromCents(r.unitCost),
+                fromCents(r.systemValue),
+                "",
+                "",
+              ]),
+              ["System inventory value", "", "", "", "", fromCents(totalValue), "", ""],
+            ]}
+          />
+        </div>
         <h3 style={{ margin: "0.35rem 0 0" }}>Inventory count worksheet</h3>
         <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.88rem" }}>
           Write physical counts, then compare to system quantity. This sheet does not post

@@ -1,6 +1,12 @@
-/** Minimal .xlsx download (Office Open XML, stored ZIP — no extra dependency). */
+/** Minimal .xlsx (Office Open XML, stored ZIP — no extra dependency). */
 
 export type ExcelCell = string | number | null | undefined;
+
+export type ExcelSheet = {
+  name: string;
+  headers: string[];
+  rows: ExcelCell[][];
+};
 
 function crc32(data: Uint8Array): number {
   let crc = 0xffffffff;
@@ -145,46 +151,88 @@ function sheetXml(headers: string[], rows: ExcelCell[][]): string {
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
 }
 
-const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+function contentTypesXml(sheetCount: number): string {
+  const sheets = Array.from({ length: sheetCount }, (_, i) => {
+    const n = i + 1;
+    return `<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`;
+  }).join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
 <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+${sheets}
 </Types>`;
+}
 
 const RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>`;
 
-function workbookXml(sheetName: string): string {
-  const name = xmlEscape(sheetName.slice(0, 31) || "Report");
+function workbookXml(sheets: ExcelSheet[]): string {
+  const sheetEls = sheets
+    .map((sheet, i) => {
+      const name = xmlEscape((sheet.name || `Sheet${i + 1}`).slice(0, 31));
+      return `<sheet name="${name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`;
+    })
+    .join("");
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-<sheets><sheet name="${name}" sheetId="1" r:id="rId1"/></sheets>
+<sheets>${sheetEls}</sheets>
 </workbook>`;
 }
 
-const WORKBOOK_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+function workbookRelsXml(sheetCount: number): string {
+  const rels = Array.from({ length: sheetCount }, (_, i) => {
+    const n = i + 1;
+    return `<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${n}.xml"/>`;
+  }).join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+${rels}
 </Relationships>`;
+}
 
-export function downloadExcel(opts: {
-  filename: string;
+export function buildExcelBytes(opts: {
+  sheets: ExcelSheet[];
+} | {
   sheetName: string;
   headers: string[];
   rows: ExcelCell[][];
-}) {
+}): Uint8Array {
+  const sheets: ExcelSheet[] =
+    "sheets" in opts
+      ? opts.sheets.length
+        ? opts.sheets
+        : [{ name: "Report", headers: [], rows: [] }]
+      : [{ name: opts.sheetName, headers: opts.headers, rows: opts.rows }];
   const encoder = new TextEncoder();
-  const bytes = zipStore([
-    { name: "[Content_Types].xml", data: encoder.encode(CONTENT_TYPES) },
+  const files = [
+    { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml(sheets.length)) },
     { name: "_rels/.rels", data: encoder.encode(RELS) },
-    { name: "xl/workbook.xml", data: encoder.encode(workbookXml(opts.sheetName)) },
-    { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(WORKBOOK_RELS) },
-    { name: "xl/worksheets/sheet1.xml", data: encoder.encode(sheetXml(opts.headers, opts.rows)) },
-  ]);
+    { name: "xl/workbook.xml", data: encoder.encode(workbookXml(sheets)) },
+    { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml(sheets.length)) },
+    ...sheets.map((sheet, i) => ({
+      name: `xl/worksheets/sheet${i + 1}.xml`,
+      data: encoder.encode(sheetXml(sheet.headers, sheet.rows)),
+    })),
+  ];
+  return zipStore(files);
+}
+
+export function downloadExcel(opts: {
+  filename: string;
+  sheetName?: string;
+  headers?: string[];
+  rows?: ExcelCell[][];
+  sheets?: ExcelSheet[];
+}) {
+  const sheets =
+    opts.sheets && opts.sheets.length
+      ? opts.sheets
+      : [{ name: opts.sheetName || "Report", headers: opts.headers || [], rows: opts.rows || [] }];
+  const bytes = buildExcelBytes({ sheets });
   const copy = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(copy).set(bytes);
   const blob = new Blob([copy], {

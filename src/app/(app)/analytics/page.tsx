@@ -9,6 +9,7 @@ import { PeriodSelector } from "@/components/PeriodSelector";
 import { PeriodSummaryCards } from "@/components/PeriodSummaryCards";
 import { CustomerLoyaltyChart } from "@/components/CustomerLoyaltyChart";
 import { SalesVolumeCharts } from "@/components/SalesVolumeCharts";
+import { AnalyticsExcelExport } from "@/components/AnalyticsExcelExport";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +32,14 @@ export default async function AnalyticsPage({
       <PageHeader
         title="Analytics"
         description={`${range.label} · trends across sales, jobs, and customers.`}
+        actions={
+          <AnalyticsExcelExport
+            periodLabel={range.label}
+            loyalty={loyalty}
+            salesVolume={salesVolume}
+            summary={summary}
+          />
+        }
       />
       <Panel style={{ padding: "1.25rem" }}>
         <PeriodSelector basePath="/analytics" range={range} isFree={isFreeTier(planTier)} />

@@ -60,7 +60,7 @@ export async function RetailDashboard() {
               Open POS
             </Link>
             <a className="btn btn-secondary" href="/api/inventory/export">
-              Export stock CSV
+              Export stock Excel
             </a>
           </>
         }
@@ -113,7 +113,7 @@ export async function RetailDashboard() {
               Register inventory item
             </Link>
             <a className="btn btn-secondary" href="/api/inventory/export">
-              Export stock inventory list (CSV)
+              Export stock inventory list (Excel)
             </a>
           </div>
         </Panel>

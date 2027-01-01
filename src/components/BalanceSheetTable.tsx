@@ -1,5 +1,6 @@
-import { formatTTD } from "@/lib/money";
+import { formatTTD, fromCents } from "@/lib/money";
 import type { BalanceSheet, BalanceSheetLine } from "@/lib/balance-sheet";
+import { ExcelExportButton } from "@/components/ExcelExportButton";
 
 function renderLines(lines: BalanceSheetLine[]) {
   return lines.map((row) => {
@@ -35,7 +36,19 @@ export function BalanceSheetTable({
   return (
     <div className="stack income-statement">
       <div className="income-statement-header">
-        <div className="income-statement-business">{sheet.businessName}</div>
+        <div className="row" style={{ justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+          <div className="income-statement-business">{sheet.businessName}</div>
+          <ExcelExportButton
+            filename={`cbmanagement-balance-sheet-${sheet.asOfLabel}`}
+            sheetName="Balance sheet"
+            headers={["Section", "Kind", "Line", "Amount (TTD)"]}
+            rows={[
+              ...sheet.assets.map((row) => ["Assets", row.kind, row.label, row.kind === "section" ? "" : fromCents(row.amount)]),
+              ...sheet.liabilities.map((row) => ["Liabilities", row.kind, row.label, row.kind === "section" ? "" : fromCents(row.amount)]),
+              ...sheet.equity.map((row) => ["Equity", row.kind, row.label, row.kind === "section" ? "" : fromCents(row.amount)]),
+            ]}
+          />
+        </div>
         <h3 style={{ margin: "0.35rem 0 0" }}>Balance Sheet</h3>
         <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.88rem" }}>
           As at {sheet.asOfLabel}

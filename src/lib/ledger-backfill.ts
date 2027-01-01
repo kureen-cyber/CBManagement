@@ -15,9 +15,17 @@ import {
   postPayableSettlementToLedger,
   postReceivableCashToLedger,
   postSalaryToLedger,
+  postLoanProceedsToLedger,
+  postLoanRepaymentToLedger,
+  postOwnerCapitalToLedger,
   postSaleToLedger,
 } from "@/lib/ledger-post";
-import { PAYMENT_KIND_SALARY } from "@/lib/owner-drawings";
+import {
+  PAYMENT_KIND_EQUITY,
+  PAYMENT_KIND_LOAN,
+  PAYMENT_KIND_LOAN_REPAY,
+  PAYMENT_KIND_SALARY,
+} from "@/lib/owner-drawings";
 
 const BACKFILL_LOCK = "__ledger_backfill__";
 const TAX_LOAN_REPAIR = "ledger_tax_loan_v2";
@@ -103,7 +111,15 @@ async function repairReceiptsToAr(companyId: string, actorUserId?: string | null
     orderBy: { paidAt: "asc" },
   });
   for (const p of payments) {
-    if (p.kind === PAYMENT_KIND_SALARY || p.employeeId || p.supplierId) continue;
+    if (
+      p.kind === PAYMENT_KIND_SALARY ||
+      p.kind === PAYMENT_KIND_LOAN ||
+      p.kind === PAYMENT_KIND_LOAN_REPAY ||
+      p.kind === PAYMENT_KIND_EQUITY ||
+      p.employeeId ||
+      p.supplierId
+    )
+      continue;
     if (isPosTenderNote(p.notes)) continue;
     if (p.linkedExpense) continue;
     if (p.customerId || p.invoiceId || p.saleId) {
@@ -260,6 +276,18 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
   for (const p of payments) {
     if (p.kind === PAYMENT_KIND_SALARY || p.employeeId) {
       await postSalaryToLedger(p.id, actorUserId);
+      continue;
+    }
+    if (p.kind === PAYMENT_KIND_LOAN) {
+      await postLoanProceedsToLedger(p.id, actorUserId);
+      continue;
+    }
+    if (p.kind === PAYMENT_KIND_LOAN_REPAY) {
+      await postLoanRepaymentToLedger(p.id, actorUserId);
+      continue;
+    }
+    if (p.kind === PAYMENT_KIND_EQUITY) {
+      await postOwnerCapitalToLedger(p.id, actorUserId);
       continue;
     }
     if (p.supplierId) continue;

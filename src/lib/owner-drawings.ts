@@ -10,6 +10,12 @@ export const MANAGER_POSITION_LABEL = "Manager";
 
 export const PAYMENT_KIND_SALARY = "SALARY";
 export const PAYMENT_KIND_OPERATIONAL = "OPERATIONAL";
+/** Incoming bank loan proceeds — cash in, loans payable up; not a customer receipt. */
+export const PAYMENT_KIND_LOAN = "LOAN";
+/** Loan cash repayment — principal (and optional interest) out; not an operating supplier bill. */
+export const PAYMENT_KIND_LOAN_REPAY = "LOAN_REPAY";
+/** Owner capital injected — cash in, equity up; not a loan and not sales. */
+export const PAYMENT_KIND_EQUITY = "EQUITY";
 
 export function isOwnerDrawingsCustomer(name: string | null | undefined): boolean {
   return String(name || "").trim().toLowerCase() === MANAGER_OWNER_CUSTOMER_NAME.toLowerCase();

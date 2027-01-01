@@ -39,6 +39,74 @@ export async function postExpenseToLedger(
   });
 }
 
+export async function postLoanProceedsToLedger(
+  paymentId: string,
+  actorUserId?: string | null,
+) {
+  const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
+  if (!pay) return;
+  const cash = Math.max(0, pay.amount);
+  const interest = Math.max(0, pay.interestCents ?? 0);
+  const principal = Math.max(0, pay.principalCents ?? cash + interest);
+  if (principal <= 0 && cash <= 0) return;
+  const lines: LedgerLine[] = [];
+  if (cash > 0) lines.push({ systemKey: "cash", debit: cash });
+  if (interest > 0) lines.push({ systemKey: "interest", debit: interest });
+  if (principal > 0) lines.push({ systemKey: "loan", credit: principal });
+  await postJournal({
+    companyId: pay.companyId,
+    date: pay.paidAt,
+    memo: pay.notes || pay.reference || "Loan proceeds",
+    sourceType: "loan_proceeds",
+    sourceId: pay.id,
+    actorUserId,
+    lines,
+  });
+}
+
+export async function postLoanRepaymentToLedger(
+  paymentId: string,
+  actorUserId?: string | null,
+) {
+  const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
+  if (!pay || pay.amount <= 0) return;
+  const cash = pay.amount;
+  const interest = Math.max(0, Math.min(cash, pay.interestCents ?? 0));
+  const principal = Math.max(0, pay.principalCents ?? cash - interest);
+  const lines: LedgerLine[] = [{ systemKey: "cash", credit: cash }];
+  if (principal > 0) lines.push({ systemKey: "loan", debit: principal });
+  if (interest > 0) lines.push({ systemKey: "interest", debit: interest });
+  await postJournal({
+    companyId: pay.companyId,
+    date: pay.paidAt,
+    memo: pay.notes || pay.reference || "Loan repayment",
+    sourceType: "loan_repay",
+    sourceId: pay.id,
+    actorUserId,
+    lines,
+  });
+}
+
+export async function postOwnerCapitalToLedger(
+  paymentId: string,
+  actorUserId?: string | null,
+) {
+  const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
+  if (!pay || pay.amount <= 0) return;
+  await postJournal({
+    companyId: pay.companyId,
+    date: pay.paidAt,
+    memo: pay.notes || pay.reference || "Owner capital",
+    sourceType: "owner_capital",
+    sourceId: pay.id,
+    actorUserId,
+    lines: [
+      { systemKey: "cash", debit: pay.amount },
+      { systemKey: "equity", credit: pay.amount },
+    ],
+  });
+}
+
 export async function postSalaryToLedger(paymentId: string, actorUserId?: string | null) {
   const pay = await prisma.payment.findFirst({
     where: { id: paymentId },

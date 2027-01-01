@@ -29,6 +29,9 @@ import {
   OWNER_POSITION_LABEL,
   PAYMENT_KIND_OPERATIONAL,
   PAYMENT_KIND_SALARY,
+  PAYMENT_KIND_LOAN,
+  PAYMENT_KIND_LOAN_REPAY,
+  PAYMENT_KIND_EQUITY,
 } from "@/lib/owner-drawings";
 import {
   applyOptionQtyDelta,
@@ -55,6 +58,9 @@ import {
   postPayableSettlementToLedger,
   postReceivableCashToLedger,
   postSalaryToLedger,
+  postLoanProceedsToLedger,
+  postLoanRepaymentToLedger,
+  postOwnerCapitalToLedger,
   postSaleToLedger,
 } from "@/lib/ledger-post";
 
@@ -2415,6 +2421,134 @@ export async function recordSalaryPayment(formData: FormData) {
 
   revalidatePath("/payments");
   revalidatePath("/employees");
+  revalidatePath("/financial-reports");
+  revalidatePath("/");
+}
+
+export async function recordLoanProceeds(formData: FormData) {
+  const { companyId, user } = await requireCompany();
+  const cash = dollarsToCents(formData.get("amount"));
+  const principalRaw = dollarsToCents(formData.get("principal"));
+  const method = String(formData.get("method") || "BANK").trim() || "BANK";
+  const paidAt = parseFormDateOrNow(formData.get("paidAt"));
+  const lender = String(formData.get("lender") || "").trim();
+  const agreementRef = String(formData.get("agreementRef") || "").trim();
+  const notes = String(formData.get("notes") || "").trim();
+  const existingLoanId = String(formData.get("loanId") || "").trim();
+  const maturityDate = parseFormDate(formData.get("maturityDate"));
+
+  if (cash <= 0) throw new Error("Cash received must be greater than zero");
+  const principal = principalRaw > 0 ? principalRaw : cash;
+  if (principal < cash) {
+    throw new Error("Principal borrowed cannot be less than cash received");
+  }
+  const interest = principal - cash;
+
+  let loanId = existingLoanId || null;
+  if (loanId) {
+    const loan = await prisma.loan.findFirst({ where: { id: loanId, companyId } });
+    if (!loan) throw new Error("Loan not found");
+  } else {
+    const created = await prisma.loan.create({
+      data: {
+        companyId,
+        lender: lender || "Lender",
+        agreementRef: agreementRef || null,
+        openedAt: paidAt,
+        maturityDate,
+        notes: notes || null,
+      },
+    });
+    loanId = created.id;
+  }
+
+  const loan = await prisma.loan.findFirst({ where: { id: loanId, companyId } });
+  const lenderName = loan?.lender || lender || "Lender";
+
+  const payment = await prisma.payment.create({
+    data: {
+      companyId,
+      kind: PAYMENT_KIND_LOAN,
+      loanId,
+      amount: cash,
+      principalCents: principal,
+      interestCents: interest,
+      method,
+      paidAt,
+      reference: loan?.agreementRef || agreementRef || lenderName,
+      notes: notes || `Loan proceeds — ${lenderName}`,
+    },
+  });
+  await postLoanProceedsToLedger(payment.id, user.id);
+
+  revalidatePath("/payments");
+  revalidatePath("/financial-reports");
+  revalidatePath("/");
+}
+
+export async function recordLoanRepayment(formData: FormData) {
+  const { companyId, user } = await requireCompany();
+  const cash = dollarsToCents(formData.get("amount"));
+  const interest = dollarsToCents(formData.get("interest"));
+  const method = String(formData.get("method") || "BANK").trim() || "BANK";
+  const paidAt = parseFormDateOrNow(formData.get("paidAt"));
+  const loanId = String(formData.get("loanId") || "").trim();
+  const notes = String(formData.get("notes") || "").trim();
+
+  if (cash <= 0) throw new Error("Amount paid must be greater than zero");
+  if (interest < 0 || interest > cash) {
+    throw new Error("Interest cannot exceed the amount paid");
+  }
+  const principal = cash - interest;
+  if (!loanId) throw new Error("Select a loan");
+
+  const loan = await prisma.loan.findFirst({ where: { id: loanId, companyId } });
+  if (!loan) throw new Error("Loan not found");
+
+  const payment = await prisma.payment.create({
+    data: {
+      companyId,
+      kind: PAYMENT_KIND_LOAN_REPAY,
+      loanId,
+      amount: cash,
+      principalCents: principal,
+      interestCents: interest,
+      method,
+      paidAt,
+      reference: loan.agreementRef || loan.lender,
+      notes: notes || `Loan repayment — ${loan.lender}`,
+    },
+  });
+  await postLoanRepaymentToLedger(payment.id, user.id);
+
+  revalidatePath("/payments");
+  revalidatePath("/financial-reports");
+  revalidatePath("/");
+}
+
+export async function recordOwnerCapital(formData: FormData) {
+  const { companyId, user } = await requireCompany();
+  const amount = dollarsToCents(formData.get("amount"));
+  const method = String(formData.get("method") || "BANK").trim() || "BANK";
+  const paidAt = parseFormDateOrNow(formData.get("paidAt"));
+  const notes = String(formData.get("notes") || "").trim();
+
+  if (amount <= 0) throw new Error("Amount must be greater than zero");
+
+  const payment = await prisma.payment.create({
+    data: {
+      companyId,
+      kind: PAYMENT_KIND_EQUITY,
+      amount,
+      method,
+      paidAt,
+      reference: "Owner capital",
+      notes: notes || "Owner capital injection",
+    },
+  });
+  await postOwnerCapitalToLedger(payment.id, user.id);
+
+  revalidatePath("/payments");
   revalidatePath("/financial-reports");
   revalidatePath("/");
 }

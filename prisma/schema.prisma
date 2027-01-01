@@ -110,6 +110,7 @@ model Company {
   invoices                             Invoice[]
   jobs                                 Job[]
   payments                             Payment[]
+  loans                                Loan[]
   paymentTypes                         PaymentType[]
   posRegisters                         PosRegister[]
   products                             Product[]
@@ -649,15 +650,21 @@ model Payment {
   companyId  String
   saleId     String?
   employeeId String?
-  /// OPERATIONAL (customer/supplier) | SALARY (employee or Manager/Owner drawings)
+  /// OPERATIONAL | SALARY | LOAN (proceeds) | LOAN_REPAY | EQUITY (owner capital)
   kind       String    @default("OPERATIONAL")
   supplierId String?
+  loanId     String?
+  /// Portion that changes loans payable. Null = full amount is principal.
+  principalCents Int?
+  /// Interest/fees in this movement. Expense, not principal.
+  interestCents  Int?
   company    Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
   customer   Customer? @relation(fields: [customerId], references: [id])
   employee   Employee? @relation(fields: [employeeId], references: [id])
   invoice    Invoice?  @relation(fields: [invoiceId], references: [id])
   sale       Sale?     @relation(fields: [saleId], references: [id])
   supplier   Supplier? @relation(fields: [supplierId], references: [id])
+  loan       Loan?     @relation(fields: [loanId], references: [id])
   /// Companion expense created with this payment (P&L), if any — cash counted once via Payment
   linkedExpense Expense?
   /// Deferred supplier purchase this payment settled (AP), if any
@@ -668,6 +675,25 @@ model Payment {
   @@index([employeeId])
   @@index([supplierId])
   @@index([kind])
+  @@index([loanId])
+}
+
+model Loan {
+  id                    String    @id @default(cuid())
+  companyId             String
+  lender                String
+  agreementRef          String?
+  openedAt              DateTime  @default(now())
+  maturityDate          DateTime?
+  notes                 String?
+  /// Remaining principal already on 2200 at books start — no new cash
+  openingPrincipalCents Int       @default(0)
+  active                Boolean   @default(true)
+  createdAt             DateTime  @default(now())
+  company               Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  payments              Payment[]
+
+  @@index([companyId])
 }
 
 model Expense {

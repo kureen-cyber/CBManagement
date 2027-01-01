@@ -1,8 +1,29 @@
-import { isSalaryPayment } from "@/lib/owner-drawings";
+import {
+  isSalaryPayment,
+  PAYMENT_KIND_EQUITY,
+  PAYMENT_KIND_LOAN,
+  PAYMENT_KIND_LOAN_REPAY,
+} from "@/lib/owner-drawings";
 
-export type PaymentDirection = "incoming" | "outgoing";
+export type PaymentDirection = "incoming" | "outgoing" | "loan" | "equity";
 export type IncomingPaymentType = "POS" | "Invoice";
 export type OutgoingPaymentType = "Salary" | "Operational";
+
+export function isLoanProceedsPayment(payment: ClassifiablePayment): boolean {
+  return String(payment.kind || "").toUpperCase() === PAYMENT_KIND_LOAN;
+}
+
+export function isLoanRepaymentPayment(payment: ClassifiablePayment): boolean {
+  return String(payment.kind || "").toUpperCase() === PAYMENT_KIND_LOAN_REPAY;
+}
+
+export function isLoanRegisterPayment(payment: ClassifiablePayment): boolean {
+  return isLoanProceedsPayment(payment) || isLoanRepaymentPayment(payment);
+}
+
+export function isOwnerCapitalPayment(payment: ClassifiablePayment): boolean {
+  return String(payment.kind || "").toUpperCase() === PAYMENT_KIND_EQUITY;
+}
 
 type ClassifiablePayment = {
   kind?: string | null;
@@ -29,6 +50,7 @@ function looksLikePos(payment: ClassifiablePayment): boolean {
 
 /** Outgoing = salary/owner drawings or supplier / operational outflows. */
 export function isOutgoingPayment(payment: ClassifiablePayment): boolean {
+  if (isLoanRegisterPayment(payment) || isOwnerCapitalPayment(payment)) return false;
   if (isSalaryPayment(payment)) return true;
   if (payment.supplierId) return true;
   return false;
@@ -36,14 +58,16 @@ export function isOutgoingPayment(payment: ClassifiablePayment): boolean {
 
 /** Incoming = POS till/receivable payments and invoice (job/service) receipts. */
 export function isIncomingPayment(payment: ClassifiablePayment): boolean {
+  if (isLoanRegisterPayment(payment) || isOwnerCapitalPayment(payment)) return false;
   if (isOutgoingPayment(payment)) return false;
   if (payment.invoiceId || payment.saleId) return true;
   if (looksLikePos(payment)) return true;
-  // Customer receipts without supplier/salary still count as incoming (invoice/service).
   return Boolean(payment.customerId);
 }
 
 export function paymentDirection(payment: ClassifiablePayment): PaymentDirection {
+  if (isLoanRegisterPayment(payment)) return "loan";
+  if (isOwnerCapitalPayment(payment)) return "equity";
   return isOutgoingPayment(payment) ? "outgoing" : "incoming";
 }
 

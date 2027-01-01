@@ -19,6 +19,7 @@ const CHART: { code: string; name: string; type: AccountType; systemKey: string 
   { code: "1400", name: "Reserve / escrow cash", type: "ASSET", systemKey: "reserve" },
   { code: "2000", name: "Accounts payable", type: "LIABILITY", systemKey: "ap" },
   { code: "2100", name: "VAT payable", type: "LIABILITY", systemKey: "vat" },
+  { code: "2200", name: "Loans payable", type: "LIABILITY", systemKey: "loan" },
   { code: "3000", name: "Owner's equity", type: "EQUITY", systemKey: "equity" },
   { code: "3100", name: "Owner's drawings", type: "EQUITY", systemKey: "drawings" },
   { code: "4000", name: "Sales revenue", type: "REVENUE", systemKey: "sales" },
@@ -32,6 +33,7 @@ const CHART: { code: string; name: string; type: AccountType; systemKey: string 
   { code: "6400", name: "Transport", type: "EXPENSE", systemKey: "transport" },
   { code: "6500", name: "Marketing", type: "EXPENSE", systemKey: "marketing" },
   { code: "6600", name: "Bank charges", type: "EXPENSE", systemKey: "bankCharges" },
+  { code: "6700", name: "Interest expense", type: "EXPENSE", systemKey: "interest" },
 ];
 
 function matchCat(category: string, patterns: RegExp[]) {
@@ -41,7 +43,13 @@ function matchCat(category: string, patterns: RegExp[]) {
 
 export function expenseAccountKey(category: string): string {
   const cat = category || "";
-  if (matchCat(cat, [/loan\s*principal|principal\s*payment/i])) return "equipment";
+  if (matchCat(cat, [/loan\s*principal|principal\s*payment/i])) return "loan";
+  if (matchCat(cat, [/loan\s*interest|interest\s*(expense|payment)|^interest$/i])) {
+    return "interest";
+  }
+  if (matchCat(cat, [/vat\s*(payment|payable|remittance)|sales\s*tax\s*(payment|remittance)|^vat$|^tax$/i])) {
+    return "vat";
+  }
   if (matchCat(cat, [/capital\s*purchase|capex|^equipment$/i, /^equipment\s+purchase/i])) {
     return "equipment";
   }
@@ -331,6 +339,28 @@ export function expenseJournalLines(opts: {
   const amount = opts.amount;
   if (amount <= 0) return [];
   const expenseKey = expenseAccountKey(opts.category);
+  if (expenseKey === "loan") {
+    return opts.paid
+      ? [
+          { systemKey: "loan", debit: amount },
+          { systemKey: "cash", credit: amount },
+        ]
+      : [
+          { systemKey: "equity", debit: amount },
+          { systemKey: "loan", credit: amount },
+        ];
+  }
+  if (expenseKey === "vat") {
+    return opts.paid
+      ? [
+          { systemKey: "vat", debit: amount },
+          { systemKey: "cash", credit: amount },
+        ]
+      : [
+          { systemKey: "vat", debit: amount },
+          { systemKey: "ap", credit: amount },
+        ];
+  }
   if (expenseKey === "equipment") {
     return opts.paid
       ? [
@@ -607,16 +637,45 @@ export async function postOpeningBalances(opts: {
   cash: number;
   inventory: number;
   reserve: number;
+  ar?: number;
+  ap?: number;
+  loan?: number;
+  vat?: number;
   date: Date;
   actorUserId?: string | null;
 }) {
-  const equity = opts.cash + opts.inventory + opts.reserve;
-  if (equity <= 0) return;
+  const cash = Math.max(0, Math.round(opts.cash || 0));
+  const inventory = Math.max(0, Math.round(opts.inventory || 0));
+  const reserve = Math.max(0, Math.round(opts.reserve || 0));
+  const ar = Math.max(0, Math.round(opts.ar || 0));
+  const ap = Math.max(0, Math.round(opts.ap || 0));
+  const loan = Math.max(0, Math.round(opts.loan || 0));
+  const vat = Math.max(0, Math.round(opts.vat || 0));
+  const assets = cash + inventory + reserve + ar;
+  const liabilities = ap + loan + vat;
+  const equity = assets - liabilities;
+  if (assets <= 0 && liabilities <= 0) {
+    await voidJournal({
+      companyId: opts.companyId,
+      sourceType: "opening",
+      sourceId: opts.companyId,
+      actorUserId: opts.actorUserId,
+      date: opts.date,
+    });
+    return;
+  }
+
   const lines: LedgerLine[] = [];
-  if (opts.cash > 0) lines.push({ systemKey: "cash", debit: opts.cash });
-  if (opts.inventory > 0) lines.push({ systemKey: "inventory", debit: opts.inventory });
-  if (opts.reserve > 0) lines.push({ systemKey: "reserve", debit: opts.reserve });
-  lines.push({ systemKey: "equity", credit: equity });
+  if (cash) lines.push({ systemKey: "cash", debit: cash });
+  if (inventory) lines.push({ systemKey: "inventory", debit: inventory });
+  if (reserve) lines.push({ systemKey: "reserve", debit: reserve });
+  if (ar) lines.push({ systemKey: "ar", debit: ar });
+  if (ap) lines.push({ systemKey: "ap", credit: ap });
+  if (loan) lines.push({ systemKey: "loan", credit: loan });
+  if (vat) lines.push({ systemKey: "vat", credit: vat });
+  if (equity > 0) lines.push({ systemKey: "equity", credit: equity });
+  if (equity < 0) lines.push({ systemKey: "equity", debit: -equity });
+
   await postJournal({
     companyId: opts.companyId,
     date: opts.date,
@@ -659,5 +718,86 @@ export async function closeAccountingPeriod(opts: {
     action: "period_close",
     entityType: "AccountingPeriod",
     entityId: periodKey,
+  });
+}
+
+export async function reopenAccountingPeriod(opts: {
+  companyId: string;
+  periodKey: string;
+  reopenedBy: string;
+}) {
+  const periodKey = opts.periodKey.trim();
+  if (!/^\d{4}-\d{2}$/.test(periodKey)) {
+    throw new Error("Period must be YYYY-MM");
+  }
+  const existing = await prisma.accountingPeriod.findUnique({
+    where: { companyId_periodKey: { companyId: opts.companyId, periodKey } },
+  });
+  if (!existing?.closedAt) {
+    throw new Error(`Accounting period ${periodKey} is not closed`);
+  }
+  await prisma.accountingPeriod.update({
+    where: { id: existing.id },
+    data: { closedAt: null, closedBy: null },
+  });
+  await recordAudit({
+    companyId: opts.companyId,
+    actorUserId: opts.reopenedBy,
+    action: "period_reopen",
+    entityType: "AccountingPeriod",
+    entityId: periodKey,
+  });
+}
+
+export async function fetchClosedPeriods(companyId: string) {
+  const rows = await prisma.accountingPeriod.findMany({
+    where: {
+      companyId,
+      closedAt: { not: null },
+      periodKey: { not: "__ledger_backfill__" },
+    },
+    orderBy: { periodKey: "desc" },
+  });
+  return rows.map((r) => ({
+    periodKey: r.periodKey,
+    closedAt: r.closedAt!,
+    closedBy: r.closedBy,
+  }));
+}
+
+export async function fetchJournalRegister(companyId: string) {
+  const entries = await prisma.journalEntry.findMany({
+    where: {
+      companyId,
+      reversedAt: null,
+      NOT: { sourceType: { contains: "_reversal" } },
+    },
+    include: {
+      lines: { include: { account: true } },
+    },
+    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    take: 500,
+  });
+  return entries.map((e) => {
+    const debit = e.lines.reduce((s, l) => s + l.debit, 0);
+    const credit = e.lines.reduce((s, l) => s + l.credit, 0);
+    return {
+      id: e.id,
+      date: e.date,
+      memo: e.memo,
+      sourceType: e.sourceType,
+      sourceId: e.sourceId,
+      reversed: Boolean(e.reversedAt),
+      debit,
+      credit,
+      lines: e.lines.map((l) => ({
+        id: l.id,
+        code: l.account.code,
+        name: l.account.name,
+        debit: l.debit,
+        credit: l.credit,
+        memo: l.memo,
+      })),
+    };
   });
 }

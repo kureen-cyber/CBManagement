@@ -3,12 +3,22 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-export type FinancialSection = "income" | "balance" | "trial" | "suppliers" | "employee" | "bank";
+export type FinancialSection =
+  | "income"
+  | "balance"
+  | "trial"
+  | "journals"
+  | "close"
+  | "suppliers"
+  | "employee"
+  | "bank";
 
 const ACCOUNTING_SECTIONS: { id: FinancialSection; label: string }[] = [
   { id: "income", label: "Income Statement" },
   { id: "balance", label: "Balance Sheet" },
   { id: "trial", label: "Trial Balance" },
+  { id: "journals", label: "Journals" },
+  { id: "close", label: "Close pack" },
 ];
 
 const REFERENCE_SECTIONS: { id: FinancialSection; label: string }[] = [

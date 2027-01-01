@@ -8,10 +8,16 @@ import {
 } from "@/lib/monthly-income-statement";
 import { fetchBankLedger } from "@/lib/bank-ledger";
 import {
+  fetchClosedPeriods,
   fetchGlBalanceSheet,
   fetchGlIncomeStatement,
+  fetchJournalRegister,
   fetchTrialBalance,
 } from "@/lib/ledger";
+import { fetchInventoryCountWorksheet } from "@/lib/inventory-count";
+import { fetchOutstandingReceivables } from "@/lib/receivables";
+import { fetchOutstandingPayables } from "@/lib/payables";
+import { addToAgeTotals, emptyAgeTotals, type AgedRow } from "@/lib/aging";
 import { ensureLedgerBackfilled } from "@/lib/ledger-backfill";
 import {
   actualSpendingMix,
@@ -31,6 +37,10 @@ import { TrialBalanceTable } from "@/components/TrialBalanceTable";
 import { GlIncomeStatementTable } from "@/components/GlIncomeStatementTable";
 import { GlPnlMonthSelector } from "@/components/GlPnlMonthSelector";
 import { PeriodCloseForm } from "@/components/PeriodCloseForm";
+import { JournalRegisterTable } from "@/components/JournalRegisterTable";
+import { AgingSchedule } from "@/components/AgingSchedule";
+import { InventoryCountWorksheet } from "@/components/InventoryCountWorksheet";
+import { PrintButton } from "@/components/PrintButton";
 import { BankSection } from "@/components/BankSection";
 import { SupplyReferenceSection } from "@/components/SupplyReferenceSection";
 import { EmployeeReferenceSection } from "@/components/EmployeeReferenceSection";
@@ -56,6 +66,8 @@ function parseSection(value: string | undefined): FinancialSection | null {
     value === "income" ||
     value === "balance" ||
     value === "trial" ||
+    value === "journals" ||
+    value === "close" ||
     value === "suppliers" ||
     value === "employee" ||
     value === "bank"
@@ -227,6 +239,45 @@ export default async function FinancialReportsPage({
     day: "numeric",
   });
   const closePeriodDefault = `${nowYear}-${String(nowMonth).padStart(2, "0")}`;
+  const journals = section === "journals" ? await fetchJournalRegister(companyId) : null;
+  const closedPeriods = section === "close" ? await fetchClosedPeriods(companyId) : [];
+  const countSheet =
+    section === "close" ? await fetchInventoryCountWorksheet(companyId) : null;
+  let arAged: { rows: AgedRow[]; totals: ReturnType<typeof emptyAgeTotals> } | null = null;
+  let apAged: { rows: AgedRow[]; totals: ReturnType<typeof emptyAgeTotals> } | null = null;
+  if (section === "close") {
+    const [receivables, payables] = await Promise.all([
+      fetchOutstandingReceivables(companyId),
+      fetchOutstandingPayables(companyId),
+    ]);
+    const arTotals = emptyAgeTotals();
+    const arRows: AgedRow[] = receivables.map((r) => {
+      const dueDate = r.dueDate || r.updatedAt;
+      const bucket = addToAgeTotals(arTotals, { amount: r.balance, dueDate }, now);
+      return {
+        id: r.id,
+        label: r.customerName,
+        reference: r.number,
+        amount: r.balance,
+        dueDate,
+        bucket,
+      };
+    });
+    const apTotals = emptyAgeTotals();
+    const apRows: AgedRow[] = payables.map((p) => {
+      const bucket = addToAgeTotals(apTotals, { amount: p.amount, dueDate: p.dueDate }, now);
+      return {
+        id: p.id,
+        label: p.supplierName,
+        reference: p.reference,
+        amount: p.amount,
+        dueDate: p.dueDate,
+        bucket,
+      };
+    });
+    arAged = { rows: arRows, totals: arTotals };
+    apAged = { rows: apRows, totals: apTotals };
+  }
 
   const bankLedger = section === "bank" ? await fetchBankLedger(companyId) : null;
   const moneyMixPlan = planFromCompany(company);
@@ -256,6 +307,22 @@ export default async function FinancialReportsPage({
               />
             ) : null}
 
+            {section === "income" && setup ? (
+              <IncomeStatementSetupForm
+                mode="update"
+                startMonthLabel={formatAppMonthYear(setup.startAt)}
+                openingInventoryCents={company.incomeStatementOpeningInventoryCents}
+                defaults={{
+                  cashOnHandCents: company.incomeStatementCashOnHandCents,
+                  reserveCents: company.incomeStatementReserveCents,
+                  arCents: company.incomeStatementArCents,
+                  apCents: company.incomeStatementApCents,
+                  loanCents: company.incomeStatementLoanCents,
+                  vatCents: company.incomeStatementVatCents,
+                }}
+              />
+            ) : null}
+
             {section === "income" && glPnl ? (
               <div className="stack">
                 {setup ? (
@@ -265,8 +332,8 @@ export default async function FinancialReportsPage({
                   </p>
                 ) : (
                   <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
-                    Set opening cash, inventory, and reserve above so the ledger starts with a
-                    complete balance sheet.
+                    Set opening cash, inventory, receivables, payables, loan, and VAT above so
+                    the ledger starts with a complete balance sheet.
                   </p>
                 )}
                 <GlPnlMonthSelector year={statementYear} years={years} month={clampedMonth} />
@@ -287,16 +354,37 @@ export default async function FinancialReportsPage({
             ) : null}
 
             {section === "trial" && trial ? (
+              <TrialBalanceTable
+                businessName={businessName}
+                asOfLabel={trialAsOf}
+                rows={trial.rows}
+                totalDebit={trial.totalDebit}
+                totalCredit={trial.totalCredit}
+                balanced={trial.balanced}
+              />
+            ) : null}
+
+            {section === "journals" && journals ? (
               <div className="stack">
-                <TrialBalanceTable
-                  businessName={businessName}
-                  asOfLabel={trialAsOf}
-                  rows={trial.rows}
-                  totalDebit={trial.totalDebit}
-                  totalCredit={trial.totalCredit}
-                  balanced={trial.balanced}
+                <PrintButton enabled={company.receiptPrinting !== false} />
+                <JournalRegisterTable businessName={businessName} entries={journals} />
+              </div>
+            ) : null}
+
+            {section === "close" && countSheet && arAged && apAged ? (
+              <div className="stack">
+                <PrintButton enabled={company.receiptPrinting !== false} />
+                <PeriodCloseForm
+                  defaultPeriod={closePeriodDefault}
+                  closedPeriods={closedPeriods}
                 />
-                <PeriodCloseForm defaultPeriod={closePeriodDefault} />
+                <AgingSchedule title="Aged receivables" rows={arAged.rows} totals={arAged.totals} />
+                <AgingSchedule title="Aged payables" rows={apAged.rows} totals={apAged.totals} />
+                <InventoryCountWorksheet
+                  businessName={businessName}
+                  rows={countSheet.rows}
+                  totalValue={countSheet.totalValue}
+                />
               </div>
             ) : null}
 

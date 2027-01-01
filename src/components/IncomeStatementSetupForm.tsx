@@ -1,44 +1,86 @@
 "use client";
 
 import { FormEvent, useState, useTransition } from "react";
-import { setIncomeStatement } from "@/app/actions/financial-reports";
-import { formatTTD } from "@/lib/money";
+import { setIncomeStatement, updateOpeningBalances } from "@/app/actions/financial-reports";
+import { formatTTD, fromCents } from "@/lib/money";
 
 export function IncomeStatementSetupForm({
   startMonthLabel,
   openingInventoryCents,
+  mode = "create",
+  defaults,
 }: {
   startMonthLabel: string;
   openingInventoryCents: number;
+  mode?: "create" | "update";
+  defaults?: {
+    cashOnHandCents: number;
+    reserveCents: number;
+    arCents: number;
+    apCents: number;
+    loanCents: number;
+    vatCents: number;
+  };
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const isUpdate = mode === "update";
 
   function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
+    setMessage(null);
     const form = e.currentTarget;
-    const cashOnHand = Number(form.cashOnHand.value);
-    const reserveEscrow = Number(form.reserveEscrow.value);
+    const payload = {
+      cashOnHand: Number(form.cashOnHand.value),
+      reserveEscrow: Number(form.reserveEscrow.value),
+      accountsReceivable: Number(form.accountsReceivable.value),
+      accountsPayable: Number(form.accountsPayable.value),
+      loanPrincipal: Number(form.loanPrincipal.value),
+      vatPayable: Number(form.vatPayable.value),
+    };
     startTransition(async () => {
-      const result = await setIncomeStatement({ cashOnHand, reserveEscrow });
+      const result = isUpdate
+        ? await updateOpeningBalances(payload)
+        : await setIncomeStatement(payload);
       if (result.error) setError(result.error);
+      else if (isUpdate) setMessage("Opening balances updated on the ledger.");
     });
   }
+
+  const cashDefault = fromCents(defaults?.cashOnHandCents ?? 0);
+  const reserveDefault = fromCents(defaults?.reserveCents ?? 0);
+  const arDefault = fromCents(defaults?.arCents ?? 0);
+  const apDefault = fromCents(defaults?.apCents ?? 0);
+  const loanDefault = fromCents(defaults?.loanCents ?? 0);
+  const vatDefault = fromCents(defaults?.vatCents ?? 0);
 
   return (
     <form className="stack income-statement-setup" onSubmit={onSubmit}>
       <div>
-        <h3 style={{ margin: "0 0 0.35rem" }}>Set your income statement</h3>
-        <p className="muted" style={{ margin: 0, fontSize: "0.88rem", maxWidth: "36rem" }}>
-          Enter cash on hand and reserve/escrow as they stand today. Calculations start from
-          the <strong>1st of {startMonthLabel}</strong>. All inventory already in the app —
-          including stock logged since that date — becomes opening inventory. After you set
-          this, only stock quantity increases count as purchases.
+        <h3 style={{ margin: "0 0 0.35rem" }}>
+          {isUpdate ? "Opening balances" : "Set your income statement"}
+        </h3>
+        <p className="muted" style={{ margin: 0, fontSize: "0.88rem", maxWidth: "40rem" }}>
+          {isUpdate ? (
+            <>
+              Update amounts as they stood on the <strong>1st of {startMonthLabel}</strong>. Cash
+              is money already in the bank (including any loan proceeds already received). Loan
+              principal is the amount still owed — it does not add cash again.
+            </>
+          ) : (
+            <>
+              Enter balances as they stand today. Books start from the{" "}
+              <strong>1st of {startMonthLabel}</strong>. Cash includes money already received from
+              a loan; enter remaining loan principal separately as a liability. Inventory already
+              in the app becomes opening inventory.
+            </>
+          )}
         </p>
       </div>
 
-      <div className="form-grid" style={{ maxWidth: "28rem" }}>
+      <div className="form-grid" style={{ maxWidth: "36rem" }}>
         <label className="field">
           Cash on hand (TT$)
           <input
@@ -48,7 +90,7 @@ export function IncomeStatementSetupForm({
             step="0.01"
             min="0"
             required
-            defaultValue="0"
+            defaultValue={String(cashDefault)}
           />
         </label>
         <label className="field">
@@ -60,7 +102,51 @@ export function IncomeStatementSetupForm({
             step="0.01"
             min="0"
             required
-            defaultValue="0"
+            defaultValue={String(reserveDefault)}
+          />
+        </label>
+        <label className="field">
+          Accounts receivable (TT$)
+          <input
+            className="input"
+            name="accountsReceivable"
+            type="number"
+            step="0.01"
+            min="0"
+            defaultValue={String(arDefault)}
+          />
+        </label>
+        <label className="field">
+          Accounts payable (TT$)
+          <input
+            className="input"
+            name="accountsPayable"
+            type="number"
+            step="0.01"
+            min="0"
+            defaultValue={String(apDefault)}
+          />
+        </label>
+        <label className="field">
+          Loan principal outstanding (TT$)
+          <input
+            className="input"
+            name="loanPrincipal"
+            type="number"
+            step="0.01"
+            min="0"
+            defaultValue={String(loanDefault)}
+          />
+        </label>
+        <label className="field">
+          VAT / tax payable (TT$)
+          <input
+            className="input"
+            name="vatPayable"
+            type="number"
+            step="0.01"
+            min="0"
+            defaultValue={String(vatDefault)}
           />
         </label>
       </div>
@@ -71,10 +157,11 @@ export function IncomeStatementSetupForm({
       </p>
 
       {error ? <p style={{ color: "var(--danger, #b91c1c)", margin: 0 }}>{error}</p> : null}
+      {message ? <p className="muted" style={{ margin: 0 }}>{message}</p> : null}
 
       <div>
         <button type="submit" className="btn btn-primary" disabled={pending}>
-          {pending ? "Saving…" : "Set income statement"}
+          {pending ? "Saving…" : isUpdate ? "Update opening balances" : "Set income statement"}
         </button>
       </div>
     </form>

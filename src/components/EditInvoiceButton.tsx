@@ -19,6 +19,8 @@ function newLine(partial?: Partial<LineDraft>): LineDraft {
 export function EditInvoiceButton({
   invoice,
   size = "sm",
+  taxEnabled = true,
+  vatRate = 0.125,
 }: {
   invoice: {
     id: string;
@@ -33,12 +35,13 @@ export function EditInvoiceButton({
     lines: { id: string; description: string; quantity: number; unitPrice: number }[];
   };
   size?: "sm" | "md";
+  taxEnabled?: boolean;
+  vatRate?: number;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const [taxAmount, setTaxAmount] = useState(String(fromCents(invoice.taxAmount)));
   const [lines, setLines] = useState<LineDraft[]>(() =>
     invoice.lines.length
       ? invoice.lines.map((l) =>
@@ -61,7 +64,7 @@ export function EditInvoiceButton({
       }, 0),
     [lines],
   );
-  const taxCents = Math.max(0, toCents(Number(taxAmount) || 0));
+  const taxCents = taxEnabled === false ? 0 : Math.round(subtotal * (vatRate ?? 0.125));
   const total = subtotal + taxCents;
 
   function onSubmit(e: FormEvent<HTMLFormElement>) {
@@ -99,7 +102,6 @@ export function EditInvoiceButton({
         className={size === "sm" ? "btn btn-secondary btn-sm" : "btn btn-secondary"}
         onClick={() => {
           setError(null);
-          setTaxAmount(String(fromCents(invoice.taxAmount)));
           setLines(
             invoice.lines.length
               ? invoice.lines.map((l) =>
@@ -284,17 +286,11 @@ export function EditInvoiceButton({
               </div>
 
               <div className="form-grid">
-                <label className="field">
-                  Tax (TT$)
-                  <input
-                    name="taxAmount"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={taxAmount}
-                    onChange={(e) => setTaxAmount(e.target.value)}
-                  />
-                </label>
+                <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
+                  {taxEnabled === false
+                    ? "VAT is off in Settings — tax will be TT$0.00."
+                    : `VAT at ${((vatRate ?? 0.125) * 100).toFixed(1)}% is added automatically (same as POS).`}
+                </p>
                 <label className="field">
                   Due date
                   <input name="dueDate" type="date" defaultValue={invoice.dueDate ?? ""} />

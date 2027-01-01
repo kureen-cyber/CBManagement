@@ -47,6 +47,7 @@ import {
   type VariableOption,
 } from "@/lib/product-variables";
 import { voidJournal } from "@/lib/ledger";
+import { salesTaxCents } from "@/lib/sales-tax";
 import {
   postDeferredSupplierToLedger,
   postExpenseToLedger,
@@ -1563,7 +1564,7 @@ export async function deleteQuotation(formData: FormData) {
 }
 
 export async function acceptAndConvertQuotation(quotationId: string) {
-  const { companyId, user } = await requireCompany();
+  const { companyId, user, company } = await requireCompany();
   const quote = await prisma.quotation.findFirst({
     where: { id: quotationId, companyId },
   });
@@ -1600,6 +1601,7 @@ export async function acceptAndConvertQuotation(quotationId: string) {
     },
   });
 
+  const quoteTax = salesTaxCents(company, quote.total);
   // Due date is set when the job engagement end date is chosen
   const invoice = await prisma.invoice.create({
     data: {
@@ -1611,8 +1613,8 @@ export async function acceptAndConvertQuotation(quotationId: string) {
       status: "SENT",
       dueDate: null,
       subtotal: quote.total,
-      taxAmount: 0,
-      total: quote.total,
+      taxAmount: quoteTax,
+      total: quote.total + quoteTax,
       lines: {
         create: [
           {
@@ -1753,7 +1755,7 @@ export async function updateJobEngagement(formData: FormData) {
 }
 
 export async function createInvoice(formData: FormData) {
-  const { companyId, user } = await requireCompany();
+  const { companyId, user, company } = await requireCompany();
   const customerId = String(formData.get("customerId"));
   const jobId = String(formData.get("jobId") || "") || null;
 
@@ -1771,7 +1773,9 @@ export async function createInvoice(formData: FormData) {
     if (job.endDate) due = job.endDate;
   }
 
-  const total = dollarsToCents(formData.get("total"));
+  const subtotal = dollarsToCents(formData.get("total"));
+  const taxAmount = salesTaxCents(company, subtotal);
+  const total = subtotal + taxAmount;
 
   const invoice = await prisma.invoice.create({
     data: {
@@ -1781,15 +1785,16 @@ export async function createInvoice(formData: FormData) {
       jobId,
       status: "SENT",
       dueDate: due,
-      subtotal: total,
+      subtotal,
+      taxAmount,
       total,
       lines: {
         create: [
           {
             description: String(formData.get("description") || "Services"),
             quantity: 1,
-            unitPrice: total,
-            lineTotal: total,
+            unitPrice: subtotal,
+            lineTotal: subtotal,
           },
         ],
       },
@@ -1808,7 +1813,7 @@ export async function createInvoice(formData: FormData) {
 }
 
 export async function updateInvoice(formData: FormData) {
-  const { companyId, user } = await requireCompany();
+  const { companyId, user, company } = await requireCompany();
   const id = String(formData.get("invoiceId") || "").trim();
   if (!id) throw new Error("Missing invoice");
 
@@ -1848,7 +1853,7 @@ export async function updateInvoice(formData: FormData) {
   });
 
   const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
-  const taxAmount = Math.max(0, dollarsToCents(formData.get("taxAmount")));
+  const taxAmount = salesTaxCents(company, subtotal);
   const total = subtotal + taxAmount;
   if (total < invoice.amountPaid) {
     throw new Error("Total cannot be less than the amount already paid");
@@ -1896,8 +1901,49 @@ export async function updateInvoice(formData: FormData) {
   revalidatePath("/");
 }
 
-export async function recordPayment(formData: FormData) {
+export async function voidInvoice(formData: FormData) {
   const { companyId, user } = await requireCompany();
+  const id = String(formData.get("invoiceId") || "").trim();
+  if (!id) throw new Error("Missing invoice");
+
+  const invoice = await prisma.invoice.findFirst({ where: { id, companyId } });
+  if (!invoice) throw new Error("Invoice not found");
+  if (invoice.status === "VOID" || invoice.status === "CANCELLED") {
+    throw new Error("This invoice is already void");
+  }
+  if (invoice.amountPaid > 0) {
+    throw new Error("Reverse or refund payments on this invoice before voiding it");
+  }
+
+  await prisma.invoice.update({
+    where: { id: invoice.id },
+    data: {
+      status: "VOID",
+      notes: invoice.notes ? `${invoice.notes}\n[Voided]` : "Voided",
+    },
+  });
+  await voidJournal({
+    companyId,
+    sourceType: "invoice",
+    sourceId: invoice.id,
+    actorUserId: user.id,
+    date: invoice.issueDate,
+  });
+
+  if (invoice.jobId) {
+    await syncJobStatus(invoice.jobId, companyId);
+    revalidatePath(`/jobs/${invoice.jobId}`);
+    revalidatePath("/jobs");
+  }
+  revalidatePath("/invoices");
+  revalidatePath(`/invoices/${invoice.id}`);
+  revalidatePath("/receivables");
+  revalidatePath("/financial-reports");
+  revalidatePath("/");
+}
+
+export async function recordPayment(formData: FormData) {
+  const { companyId, user, company } = await requireCompany();
   const invoiceId = String(formData.get("invoiceId") || "") || null;
   const saleId = String(formData.get("saleId") || "") || null;
   const amount = dollarsToCents(formData.get("amount"));
@@ -2055,8 +2101,8 @@ export async function recordPayment(formData: FormData) {
             issueDate: paidAt,
             dueDate: paidAt,
             subtotal: amount,
-            taxAmount: 0,
-            total: amount,
+            taxAmount: salesTaxCents(company, amount),
+            total: amount + salesTaxCents(company, amount),
             amountPaid: 0,
             notes: `${DEFERRED_PAYMENT_LABEL} recorded on Payments`,
             lines: {

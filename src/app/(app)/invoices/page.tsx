@@ -90,6 +90,11 @@ export default async function InvoicesPage({
           <label className="field">
             Amount (TT$)
             <input name="total" type="number" step="0.01" required />
+            <span className="muted" style={{ fontSize: "0.8rem" }}>
+              {company.taxEnabled === false
+                ? "VAT is off — the invoice total equals this amount."
+                : `VAT at ${((company.vatRate ?? 0.125) * 100).toFixed(1)}% is added automatically.`}
+            </span>
           </label>
           <label className="field">
             Due date
@@ -180,6 +185,8 @@ export default async function InvoicesPage({
                       </Link>
                       {inv.status !== "VOID" && inv.status !== "CANCELLED" ? (
                         <EditInvoiceButton
+                          taxEnabled={company.taxEnabled !== false}
+                          vatRate={company.vatRate ?? 0.125}
                           invoice={{
                             id: inv.id,
                             number: inv.number,

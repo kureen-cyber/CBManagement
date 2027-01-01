@@ -63,6 +63,22 @@ export async function postSalaryToLedger(paymentId: string, actorUserId?: string
 export async function postInvoiceIssueToLedger(invoiceId: string, actorUserId?: string | null) {
   const inv = await prisma.invoice.findFirst({ where: { id: invoiceId } });
   if (!inv || inv.total <= 0) return;
+  if (inv.status === "VOID" || inv.status === "CANCELLED") {
+    await voidJournal({
+      companyId: inv.companyId,
+      sourceType: "invoice",
+      sourceId: inv.id,
+      actorUserId,
+      date: inv.issueDate,
+    });
+    return;
+  }
+  const tax = Math.max(0, inv.taxAmount || 0);
+  const net = Math.max(0, inv.total - tax);
+  const lines: LedgerLine[] = [{ systemKey: "ar", debit: inv.total }];
+  if (net > 0) lines.push({ systemKey: "service", credit: net });
+  if (tax > 0) lines.push({ systemKey: "vat", credit: tax });
+  if (lines.length < 2) return;
   await postJournal({
     companyId: inv.companyId,
     date: inv.issueDate,
@@ -70,10 +86,7 @@ export async function postInvoiceIssueToLedger(invoiceId: string, actorUserId?: 
     sourceType: "invoice",
     sourceId: inv.id,
     actorUserId,
-    lines: [
-      { systemKey: "ar", debit: inv.total },
-      { systemKey: "service", credit: inv.total },
-    ],
+    lines,
   });
 }
 
@@ -81,7 +94,6 @@ export async function postReceivableCashToLedger(paymentId: string, actorUserId?
   const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
   if (!pay || pay.amount <= 0) return;
   if (pay.supplierId || pay.employeeId) return;
-  const againstReceivable = Boolean(pay.invoiceId) || pay.notes === "POS receivable payment";
   await postJournal({
     companyId: pay.companyId,
     date: pay.paidAt,
@@ -91,7 +103,7 @@ export async function postReceivableCashToLedger(paymentId: string, actorUserId?
     actorUserId,
     lines: [
       { systemKey: "cash", debit: pay.amount },
-      { systemKey: againstReceivable ? "ar" : "otherIncome", credit: pay.amount },
+      { systemKey: "ar", credit: pay.amount },
     ],
   });
 }

@@ -20,6 +20,106 @@ import {
 import { PAYMENT_KIND_SALARY } from "@/lib/owner-drawings";
 
 const BACKFILL_LOCK = "__ledger_backfill__";
+const TAX_LOAN_REPAIR = "ledger_tax_loan_v2";
+const RECEIPT_AR_REPAIR = "ledger_receipt_ar_v3";
+
+function openingFromCompany(company: {
+  incomeStatementCashOnHandCents: number;
+  incomeStatementOpeningInventoryCents: number;
+  incomeStatementReserveCents: number;
+  incomeStatementArCents: number;
+  incomeStatementApCents: number;
+  incomeStatementLoanCents: number;
+  incomeStatementVatCents: number;
+}) {
+  return {
+    cash: company.incomeStatementCashOnHandCents,
+    inventory: company.incomeStatementOpeningInventoryCents,
+    reserve: company.incomeStatementReserveCents,
+    ar: company.incomeStatementArCents,
+    ap: company.incomeStatementApCents,
+    loan: company.incomeStatementLoanCents,
+    vat: company.incomeStatementVatCents,
+  };
+}
+
+async function repairTaxLoanJournals(companyId: string, actorUserId?: string | null) {
+  const done = await prisma.auditEvent.findFirst({
+    where: { companyId, action: TAX_LOAN_REPAIR },
+    select: { id: true },
+  });
+  if (done) return;
+
+  const company = await prisma.company.findFirst({ where: { id: companyId } });
+  if (!company) return;
+  const setup = incomeStatementSetupFromCompany(company);
+  if (setup) {
+    await postOpeningBalances({
+      companyId,
+      ...openingFromCompany(company),
+      date: setup.startAt,
+      actorUserId,
+    });
+  }
+
+  const expenses = await prisma.expense.findMany({
+    where: { companyId },
+    select: { id: true },
+    orderBy: { date: "asc" },
+  });
+  for (const e of expenses) {
+    await postExpenseToLedger(e.id, actorUserId);
+  }
+
+  const invoices = await prisma.invoice.findMany({
+    where: { companyId, status: { notIn: ["VOID", "CANCELLED", "DRAFT"] } },
+    select: { id: true },
+    orderBy: { issueDate: "asc" },
+  });
+  for (const inv of invoices) {
+    await postInvoiceIssueToLedger(inv.id, actorUserId);
+  }
+
+  await recordAudit({
+    companyId,
+    actorUserId,
+    action: TAX_LOAN_REPAIR,
+    entityType: "Company",
+    entityId: companyId,
+    details: "Re-posted expenses and invoices for loan principal, interest, and VAT",
+  });
+}
+
+async function repairReceiptsToAr(companyId: string, actorUserId?: string | null) {
+  const done = await prisma.auditEvent.findFirst({
+    where: { companyId, action: RECEIPT_AR_REPAIR },
+    select: { id: true },
+  });
+  if (done) return;
+
+  const payments = await prisma.payment.findMany({
+    where: { companyId },
+    include: { linkedExpense: { select: { id: true } } },
+    orderBy: { paidAt: "asc" },
+  });
+  for (const p of payments) {
+    if (p.kind === PAYMENT_KIND_SALARY || p.employeeId || p.supplierId) continue;
+    if (isPosTenderNote(p.notes)) continue;
+    if (p.linkedExpense) continue;
+    if (p.customerId || p.invoiceId || p.saleId) {
+      await postReceivableCashToLedger(p.id, actorUserId);
+    }
+  }
+
+  await recordAudit({
+    companyId,
+    actorUserId,
+    action: RECEIPT_AR_REPAIR,
+    entityType: "Company",
+    entityId: companyId,
+    details: "Customer receipts credited to accounts receivable",
+  });
+}
 
 async function collapseDuplicateJournals(companyId: string, actorUserId?: string | null) {
   const active = await prisma.journalEntry.findMany({
@@ -69,6 +169,8 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
         .catch(() => undefined);
     }
     await collapseDuplicateJournals(companyId, actorUserId);
+    await repairTaxLoanJournals(companyId, actorUserId);
+    await repairReceiptsToAr(companyId, actorUserId);
     return;
   }
 
@@ -83,6 +185,8 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
     });
   } catch {
     await collapseDuplicateJournals(companyId, actorUserId);
+    await repairTaxLoanJournals(companyId, actorUserId);
+    await repairReceiptsToAr(companyId, actorUserId);
     return;
   }
 
@@ -93,9 +197,7 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
   if (setup) {
     await postOpeningBalances({
       companyId,
-      cash: company.incomeStatementCashOnHandCents,
-      inventory: company.incomeStatementOpeningInventoryCents,
-      reserve: company.incomeStatementReserveCents,
+      ...openingFromCompany(company),
       date: setup.startAt,
       actorUserId,
     });
@@ -175,5 +277,21 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
     entityType: "Company",
     entityId: companyId,
     details: "Historical journals posted from operational records",
+  });
+  await recordAudit({
+    companyId,
+    actorUserId,
+    action: TAX_LOAN_REPAIR,
+    entityType: "Company",
+    entityId: companyId,
+    details: "Included in initial backfill",
+  });
+  await recordAudit({
+    companyId,
+    actorUserId,
+    action: RECEIPT_AR_REPAIR,
+    entityType: "Company",
+    entityId: companyId,
+    details: "Included in initial backfill",
   });
 }

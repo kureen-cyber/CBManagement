@@ -115,9 +115,9 @@ export function ExpensesClient({
         <AddEntityTab label="Add expense">
           <p className="muted" style={{ margin: "0 0 1rem", fontSize: "0.85rem" }}>
             Paid expenses record cash out. Unpaid expenses accrue on the income statement and
-            payables without reducing bank. Use category <strong>Loan Principal Payment</strong>{" "}
-            (paid) to reduce the loan, <strong>Loan Interest</strong> for interest expense, and{" "}
-            <strong>VAT payment</strong> to pay down VAT payable.
+            payables without reducing bank. Record loan principal and interest on{" "}
+            <strong>Payments → Loan proceeds → Record repayment</strong> so the loan register stays
+            in balance. Use <strong>VAT payment</strong> to pay down VAT payable.
           </p>
           <form className="form-grid" onSubmit={onCreate} autoComplete="off">
             <label className="field">

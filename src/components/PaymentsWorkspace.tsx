@@ -5,13 +5,20 @@ import { useMemo, useState } from "react";
 import { SalaryPaymentForm } from "@/components/SalaryPaymentForm";
 import { PaymentForm } from "@/components/PaymentForm";
 import { ExpensesClient } from "@/components/ExpensesClient";
+import { LoanProceedsForm, type LoanOption } from "@/components/LoanProceedsForm";
+import { LoanRepaymentForm } from "@/components/LoanRepaymentForm";
+import { OwnerCapitalForm } from "@/components/OwnerCapitalForm";
 import { Panel } from "@/components/ui";
 import { formatTTD } from "@/lib/money";
 import { formatAppDate } from "@/lib/timezone";
 import {
   incomingPaymentType,
   isIncomingPayment,
+  isLoanProceedsPayment,
+  isLoanRegisterPayment,
+  isLoanRepaymentPayment,
   isOutgoingPayment,
+  isOwnerCapitalPayment,
   outgoingPaymentType,
 } from "@/lib/payment-direction";
 
@@ -67,8 +74,8 @@ type ExpenseRow = {
   receiptData: string | null;
 };
 
-type Direction = "incoming" | "outgoing";
-type AddModal = "incoming" | "salary" | "operational" | null;
+type Direction = "incoming" | "outgoing" | "loan" | "equity";
+type AddModal = "incoming" | "salary" | "operational" | "loan" | "repay" | "equity" | null;
 
 export function PaymentsWorkspace({
   employees,
@@ -80,6 +87,7 @@ export function PaymentsWorkspace({
   jobs = [],
   expenses = [],
   categorySuggestions = [],
+  loans = [],
 }: {
   employees: { id: string; name: string; systemRole?: string | null }[];
   customers: { id: string; name: string }[];
@@ -90,6 +98,7 @@ export function PaymentsWorkspace({
   jobs?: { id: string; number: string }[];
   expenses?: ExpenseRow[];
   categorySuggestions?: string[];
+  loans?: LoanOption[];
 }) {
   const [direction, setDirection] = useState<Direction>("incoming");
   const [addModal, setAddModal] = useState<AddModal>(null);
@@ -111,19 +120,43 @@ export function PaymentsWorkspace({
         invoice: p.invoiceNumber ? { number: p.invoiceNumber } : null,
       };
       const incoming = isIncomingPayment(shape);
+      const loan = isLoanRegisterPayment(shape);
+      const equity = isOwnerCapitalPayment(shape);
+      const outgoing = isOutgoingPayment(shape);
       return {
         ...p,
         incoming,
-        outgoing: isOutgoingPayment(shape),
-        typeLabel: incoming ? incomingPaymentType(shape) : outgoingPaymentType(shape),
+        outgoing,
+        loan,
+        equity,
+        typeLabel: isLoanProceedsPayment(shape)
+          ? "Loan proceeds"
+          : isLoanRepaymentPayment(shape)
+            ? "Loan repayment"
+            : equity
+              ? "Owner capital"
+              : incoming
+                ? incomingPaymentType(shape)
+                : outgoingPaymentType(shape),
         refLabel: p.invoiceNumber ?? p.saleNumber ?? p.reference ?? p.notes ?? "—",
       };
     });
   }, [payments]);
 
   const incomingRows = classified.filter((p) => p.incoming);
-  const outgoingRows = classified.filter((p) => p.outgoing || (!p.incoming && !p.outgoing));
-  const rows = direction === "incoming" ? incomingRows : outgoingRows;
+  const outgoingRows = classified.filter(
+    (p) => !p.loan && !p.equity && (p.outgoing || (!p.incoming && !p.outgoing)),
+  );
+  const loanRows = classified.filter((p) => p.loan);
+  const equityRows = classified.filter((p) => p.equity);
+  const rows =
+    direction === "incoming"
+      ? incomingRows
+      : direction === "loan"
+        ? loanRows
+        : direction === "equity"
+          ? equityRows
+          : outgoingRows;
 
   return (
     <div className="stack">
@@ -146,6 +179,24 @@ export function PaymentsWorkspace({
         >
           Outgoing Payments
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={direction === "loan"}
+          className={direction === "loan" ? "settings-subtab active" : "settings-subtab"}
+          onClick={() => setDirection("loan")}
+        >
+          Loan proceeds
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={direction === "equity"}
+          className={direction === "equity" ? "settings-subtab active" : "settings-subtab"}
+          onClick={() => setDirection("equity")}
+        >
+          Owner capital
+        </button>
       </div>
 
       {direction === "incoming" ? (
@@ -156,6 +207,21 @@ export function PaymentsWorkspace({
             onClick={() => setAddModal("incoming")}
           >
             Add Incoming Payment
+          </button>
+        </div>
+      ) : direction === "loan" ? (
+        <div className="inventory-top-tabs" role="toolbar" aria-label="Add loan movement">
+          <button type="button" className="settings-subtab" onClick={() => setAddModal("loan")}>
+            Add loan proceeds
+          </button>
+          <button type="button" className="settings-subtab" onClick={() => setAddModal("repay")}>
+            Record repayment
+          </button>
+        </div>
+      ) : direction === "equity" ? (
+        <div className="inventory-top-tabs" role="toolbar" aria-label="Add owner capital">
+          <button type="button" className="settings-subtab" onClick={() => setAddModal("equity")}>
+            Add owner capital
           </button>
         </div>
       ) : (
@@ -173,11 +239,51 @@ export function PaymentsWorkspace({
         </div>
       )}
 
+      {direction === "loan" ? (
+        <Panel className="table-wrap list-dense">
+          <p className="muted" style={{ margin: "0 0 0.75rem", fontSize: "0.85rem" }}>
+            Loan register — remaining principal on loans payable (2200). Opening loan is the
+            balance at books start, not new cash.
+          </p>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Lender</th>
+                <th>Agreement</th>
+                <th>Maturity</th>
+                <th>Remaining</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loans.map((loan) => (
+                <tr key={loan.id}>
+                  <td>{loan.lender}</td>
+                  <td className="muted">{loan.agreementRef || "—"}</td>
+                  <td className="muted">{loan.maturityDate ? formatAppDate(loan.maturityDate) : "—"}</td>
+                  <td className="money">{formatTTD(loan.remainingCents)}</td>
+                </tr>
+              ))}
+              {loans.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="muted">
+                    No loans on the register yet.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </Panel>
+      ) : null}
+
       <Panel className="table-wrap list-dense">
         <p className="muted" style={{ margin: "0 0 0.75rem", fontSize: "0.85rem" }}>
           {direction === "incoming"
             ? "POS till and receivable payments, plus invoice receipts for jobs and services."
-            : "Salary and owner drawings, plus supplier/stock and categorized operational expenses."}
+            : direction === "loan"
+              ? "Loan money in and repayments out. Proceeds increase cash and loans payable; principal repayments do the reverse. Interest is expense, not a loan reduction."
+              : direction === "equity"
+                ? "Owner capital put into the business. Increases cash and owner's equity — not a loan and not sales."
+                : "Salary and owner drawings, plus supplier/stock and categorized operational expenses."}
         </p>
         <table className="data">
           <thead>
@@ -214,7 +320,11 @@ export function PaymentsWorkspace({
                 <td colSpan={7} className="muted">
                   {direction === "incoming"
                     ? "No incoming payments in this period."
-                    : "No outgoing payments in this period."}
+                    : direction === "loan"
+                      ? "No loan proceeds or repayments in this period."
+                      : direction === "equity"
+                        ? "No owner capital in this period."
+                        : "No outgoing payments in this period."}
                 </td>
               </tr>
             ) : null}
@@ -273,7 +383,13 @@ export function PaymentsWorkspace({
                   ? "Add incoming payment"
                   : addModal === "salary"
                     ? "Add salary payment"
-                    : "Add operational payment"}
+                    : addModal === "loan"
+                      ? "Add loan proceeds"
+                      : addModal === "repay"
+                        ? "Record loan repayment"
+                        : addModal === "equity"
+                          ? "Add owner capital"
+                          : "Add operational payment"}
               </h3>
               <button
                 type="button"
@@ -301,6 +417,9 @@ export function PaymentsWorkspace({
                 categorySuggestions={categorySuggestions}
               />
             ) : null}
+            {addModal === "loan" ? <LoanProceedsForm loans={loans} /> : null}
+            {addModal === "repay" ? <LoanRepaymentForm loans={loans} /> : null}
+            {addModal === "equity" ? <OwnerCapitalForm /> : null}
           </div>
         </div>
       ) : null}

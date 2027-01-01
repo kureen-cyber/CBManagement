@@ -96,10 +96,14 @@ export async function fetchBankLedger(companyId: string): Promise<BankLedger> {
   for (const p of payments) {
     const ownerDrawing = isOwnerDrawingPayment(p);
     const salary = isSalaryPayment(p);
+    const kind = String(p.kind || "").toUpperCase();
+    const loanIn = kind === "LOAN";
+    const loanOut = kind === "LOAN_REPAY";
+    const equityIn = kind === "EQUITY";
     const supplierOut = Boolean(p.supplierId);
     const expenseOut =
       Boolean(p.linkedExpense) || String(p.notes || "").startsWith("Expense —");
-    const isOut = salary || supplierOut || expenseOut;
+    const isOut = salary || supplierOut || expenseOut || loanOut;
     const employeeName = p.employee
       ? `${p.employee.firstName} ${p.employee.lastName}`.trim()
       : null;
@@ -113,25 +117,33 @@ export async function fetchBankLedger(companyId: string): Promise<BankLedger> {
           ? employeeName
             ? `Salary — ${employeeName}`
             : "Salary payment"
-          : supplierOut
-            ? `Supplier payment — ${p.supplier?.name || "Supplier"}`
-            : expenseOut
-              ? p.notes || "Expense"
-            : p.invoice
-              ? `Payment — invoice ${p.invoice.number}`
-              : p.sale
-                ? `Payment — receipt ${p.sale.number}`
-                : `Payment — ${p.customer?.name || "Customer"}`,
+          : loanIn
+            ? p.reference
+              ? `Loan proceeds — ${p.reference}`
+              : "Loan proceeds"
+            : loanOut
+              ? p.reference
+                ? `Loan repayment — ${p.reference}`
+                : "Loan repayment"
+              : equityIn
+                ? "Owner capital"
+            : supplierOut
+              ? `Supplier payment — ${p.supplier?.name || "Supplier"}`
+              : expenseOut
+                ? p.notes || "Expense"
+                : p.invoice
+                  ? `Payment — invoice ${p.invoice.number}`
+                  : p.sale
+                    ? `Payment — receipt ${p.sale.number}`
+                    : `Payment — ${p.customer?.name || "Customer"}`,
       reference: p.reference || p.id.slice(-8).toUpperCase(),
       type: isOut ? "out" : "in",
       amount: p.amount,
       category: ownerDrawing
         ? "drawings"
-        : salary
+        : salary || loanOut || supplierOut || expenseOut
           ? "expenses"
-          : supplierOut || expenseOut
-            ? "expenses"
-            : "Payment received",
+          : "Payment received",
     });
   }
 

@@ -27,20 +27,40 @@ export default async function PaymentReceiptPage({
   const header = receiptHeaderText(company);
   const footer = receiptFooterText(company);
   const canPrint = company.receiptPrinting !== false;
-  const payeeName = payment.employee
-    ? `${payment.employee.firstName} ${payment.employee.lastName}`.trim()
-    : payment.supplier?.name || payment.customer?.name || "—";
-  const payeeLabel = payment.employee
-    ? "Employee"
-    : payment.supplier
-      ? "Supplier"
-      : "Customer";
-  const isOutflow = payment.kind === "SALARY" || Boolean(payment.supplierId);
+  const kind = String(payment.kind || "").toUpperCase();
+  const isLoan = kind === "LOAN" || kind === "LOAN_REPAY";
+  const isEquity = kind === "EQUITY";
+  const payeeName = isLoan
+    ? payment.reference || "Lender"
+    : isEquity
+      ? "Owner"
+      : payment.employee
+        ? `${payment.employee.firstName} ${payment.employee.lastName}`.trim()
+        : payment.supplier?.name || payment.customer?.name || "—";
+  const payeeLabel = isLoan
+    ? "Lender"
+    : isEquity
+      ? "Owner"
+      : payment.employee
+        ? "Employee"
+        : payment.supplier
+          ? "Supplier"
+          : "Customer";
+  const isOutflow =
+    kind === "LOAN_REPAY" || kind === "SALARY" || Boolean(payment.supplierId);
+  const title =
+    kind === "LOAN"
+      ? "Loan proceeds"
+      : kind === "LOAN_REPAY"
+        ? "Loan repayment"
+        : isEquity
+          ? "Owner capital"
+          : "Payment receipt";
 
   return (
     <div className="stack">
       <PageHeader
-        title="Payment receipt"
+        title={title}
         description={payment.reference || payment.id.slice(0, 8)}
         actions={
           <>
@@ -67,7 +87,7 @@ export default async function PaymentReceiptPage({
             {header}
           </div>
           <div className="muted" style={{ fontSize: "0.85rem" }}>
-            Payment receipt
+            {title}
           </div>
         </div>
 
@@ -95,6 +115,18 @@ export default async function PaymentReceiptPage({
               <span>Reference</span>
               <span>{payment.reference}</span>
             </div>
+          ) : null}
+          {isLoan && (payment.principalCents != null || payment.interestCents != null) ? (
+            <>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <span>Principal</span>
+                <span>{formatTTD(payment.principalCents ?? payment.amount)}</span>
+              </div>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <span>Interest</span>
+                <span>{formatTTD(payment.interestCents ?? 0)}</span>
+              </div>
+            </>
           ) : null}
         </div>
 

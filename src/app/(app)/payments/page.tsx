@@ -11,6 +11,7 @@ import {
   employeeDisplayName,
   excludeSystemCustomers,
 } from "@/lib/owner-drawings";
+import { ensureOpeningLoan, remainingPrincipalCents } from "@/lib/loans";
 
 export const dynamic = "force-dynamic";
 
@@ -24,8 +25,9 @@ export default async function PaymentsPage({
   const range = await readDateRangeFromSearchParams(searchParams, planTier);
 
   await ensureDefaultLeadershipEmployees(companyId);
+  await ensureOpeningLoan(companyId);
 
-  const [customers, suppliers, employees, invoices, payments, sales, jobs, expenses] =
+  const [customers, suppliers, employees, invoices, payments, sales, jobs, expenses, loans] =
     await Promise.all([
       prisma.customer.findMany({ where: { companyId }, orderBy: { name: "asc" } }),
       prisma.supplier.findMany({ where: { companyId }, orderBy: { name: "asc" } }),
@@ -54,6 +56,20 @@ export default async function PaymentsPage({
         orderBy: { date: "desc" },
         include: { job: { select: { number: true } }, supplier: { select: { name: true } } },
       }),
+      prisma.loan.findMany({
+        where: { companyId },
+        orderBy: { openedAt: "asc" },
+        include: {
+          payments: {
+            select: {
+              amount: true,
+              kind: true,
+              principalCents: true,
+              interestCents: true,
+            },
+          },
+        },
+      }),
     ]);
 
   const crmCustomers = excludeSystemCustomers(customers);
@@ -78,7 +94,7 @@ export default async function PaymentsPage({
     <div className="stack">
       <PageHeader
         title="Payments"
-        description={`${range.label} · incoming POS/invoice receipts and outgoing salary & operational payments.`}
+        description={`${range.label} · customer receipts, outgoing payments, loan proceeds, and owner capital.`}
       />
       <Panel style={{ padding: "1.25rem" }}>
         <PeriodSelector basePath="/payments" range={range} isFree={isFreeTier(planTier)} />
@@ -118,26 +134,41 @@ export default async function PaymentsPage({
             amountDue: Math.max(0, inv.total - inv.amountPaid),
           }))}
         sales={openSales}
-        payments={payments.map((p) => ({
-          id: p.id,
-          paidAt: p.paidAt.toISOString(),
-          amount: p.amount,
-          method: p.method,
-          kind: p.kind,
-          notes: p.notes,
-          reference: p.reference,
-          employeeId: p.employeeId,
-          supplierId: p.supplierId,
-          customerId: p.customerId,
-          invoiceId: p.invoiceId,
-          saleId: p.saleId,
-          payee: p.employee
-            ? `${p.employee.firstName} ${p.employee.lastName}`.trim()
-            : p.supplier?.name || p.customer?.name || "—",
-          employeeSystemRole: p.employee?.systemRole ?? null,
-          customerName: p.customer?.name ?? null,
-          invoiceNumber: p.invoice?.number ?? null,
-          saleNumber: p.sale?.number ?? null,
+        payments={payments.map((p) => {
+          const kind = String(p.kind || "").toUpperCase();
+          return {
+            id: p.id,
+            paidAt: p.paidAt.toISOString(),
+            amount: p.amount,
+            method: p.method,
+            kind: p.kind,
+            notes: p.notes,
+            reference: p.reference,
+            employeeId: p.employeeId,
+            supplierId: p.supplierId,
+            customerId: p.customerId,
+            invoiceId: p.invoiceId,
+            saleId: p.saleId,
+            payee:
+              kind === "LOAN" || kind === "LOAN_REPAY"
+                ? p.reference || "Lender"
+                : kind === "EQUITY"
+                  ? "Owner"
+                  : p.employee
+                    ? `${p.employee.firstName} ${p.employee.lastName}`.trim()
+                    : p.supplier?.name || p.customer?.name || "—",
+            employeeSystemRole: p.employee?.systemRole ?? null,
+            customerName: p.customer?.name ?? null,
+            invoiceNumber: p.invoice?.number ?? null,
+            saleNumber: p.sale?.number ?? null,
+          };
+        })}
+        loans={loans.map((loan) => ({
+          id: loan.id,
+          lender: loan.lender,
+          agreementRef: loan.agreementRef,
+          remainingCents: remainingPrincipalCents(loan),
+          maturityDate: loan.maturityDate ? loan.maturityDate.toISOString() : null,
         }))}
       />
     </div>

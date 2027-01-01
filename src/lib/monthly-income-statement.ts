@@ -1,5 +1,11 @@
 import { prisma } from "@/lib/prisma";
-import { isOwnerDrawingPayment, isSalaryPayment } from "@/lib/owner-drawings";
+import {
+  isOwnerDrawingPayment,
+  isSalaryPayment,
+  PAYMENT_KIND_EQUITY,
+  PAYMENT_KIND_LOAN,
+  PAYMENT_KIND_LOAN_REPAY,
+} from "@/lib/owner-drawings";
 import {
   fillUnitCostFromMovements,
   inventoryValueAsOfCents,
@@ -57,6 +63,8 @@ export type IncomeStatementLineId =
   | "miscellaneousExpenses"
   | "totalOperatingExpenses"
   | "netProfit"
+  | "loanProceeds"
+  | "ownerCapital"
   | "loanPrincipalPayment"
   | "capitalPurchase"
   | "reserveEscrow"
@@ -366,6 +374,8 @@ export async function fetchMonthlyIncomeStatement(
         miscellaneousExpenses: emptyMonths(),
         totalOperatingExpenses: emptyMonths(),
         netProfit: emptyMonths(),
+        loanProceeds: emptyMonths(),
+        ownerCapital: emptyMonths(),
         loanPrincipalPayment: emptyMonths(),
         capitalPurchase: emptyMonths(),
         reserveEscrow: emptyMonths(),
@@ -393,6 +403,8 @@ export async function fetchMonthlyIncomeStatement(
         employeeId: true,
         supplierId: true,
         kind: true,
+        principalCents: true,
+        interestCents: true,
         reference: true,
         notes: true,
         customer: { select: { name: true } },
@@ -431,6 +443,8 @@ export async function fetchMonthlyIncomeStatement(
   const bankCharges = zeros();
   const miscellaneousExpenses = zeros();
   const loanPrincipalPayment = zeros();
+  const loanProceeds = zeros();
+  const ownerCapital = zeros();
   const capitalPurchase = zeros();
   const ownersWithdrawal = zeros();
   const salesCogs = zeros();
@@ -467,6 +481,22 @@ export async function fetchMonthlyIncomeStatement(
   }
 
   for (const pay of payments) {
+    const payKind = String(pay.kind || "").toUpperCase();
+    if (payKind === PAYMENT_KIND_LOAN) {
+      addToSlot(loanProceeds, pay.paidAt, pay.amount);
+      continue;
+    }
+    if (payKind === PAYMENT_KIND_EQUITY) {
+      addToSlot(ownerCapital, pay.paidAt, pay.amount);
+      continue;
+    }
+    if (payKind === PAYMENT_KIND_LOAN_REPAY) {
+      const interest = Math.max(0, pay.interestCents ?? 0);
+      const principal = Math.max(0, pay.principalCents ?? pay.amount - interest);
+      addToSlot(loanPrincipalPayment, pay.paidAt, principal);
+      if (interest > 0) addToSlot(miscellaneousExpenses, pay.paidAt, interest);
+      continue;
+    }
     if (isOwnerDrawingPayment(pay)) {
       addToSlot(ownersWithdrawal, pay.paidAt, pay.amount);
       continue;
@@ -640,7 +670,11 @@ export async function fetchMonthlyIncomeStatement(
     }
 
     cashPosition[i] =
-      cashOnHandBeginning[i]! + totalRevenue[i]! - totalCashPaidOut[i]!;
+      cashOnHandBeginning[i]! +
+      totalRevenue[i]! +
+      loanProceeds[i]! +
+      ownerCapital[i]! -
+      totalCashPaidOut[i]!;
   }
 
   const toYearMonths = (series: number[]) => {
@@ -687,6 +721,8 @@ export async function fetchMonthlyIncomeStatement(
       miscellaneousExpenses: toYearMonths(miscellaneousExpenses),
       totalOperatingExpenses: toYearMonths(totalOperatingExpenses),
       netProfit: toYearMonths(netProfit),
+      loanProceeds: toYearMonths(loanProceeds),
+      ownerCapital: toYearMonths(ownerCapital),
       loanPrincipalPayment: toYearMonths(loanPrincipalPayment),
       capitalPurchase: toYearMonths(capitalPurchase),
       reserveEscrow: toYearMonths(reserveEscrow),
@@ -724,6 +760,8 @@ function buildRows(input: {
   miscellaneousExpenses: number[];
   totalOperatingExpenses: number[];
   netProfit: number[];
+  loanProceeds: number[];
+  ownerCapital: number[];
   loanPrincipalPayment: number[];
   capitalPurchase: number[];
   reserveEscrow: number[];
@@ -825,6 +863,21 @@ function buildRows(input: {
       "total",
     ),
     line("netProfit", "Net Profit", input.netProfit, "result", "Gross Profit − Operating Expenses"),
+    section("sec-financing", "Financing (not income)"),
+    line(
+      "loanProceeds",
+      "Loan proceeds",
+      input.loanProceeds,
+      "line",
+      "Cash in from money borrowed — increases loans payable, not sales",
+    ),
+    line(
+      "ownerCapital",
+      "Owner capital",
+      input.ownerCapital,
+      "line",
+      "Cash in from the owner — increases equity, not a loan and not sales",
+    ),
     section("sec-below-net", "Cash out"),
     line("loanPrincipalPayment", "Loan Principal", input.loanPrincipalPayment),
     line("capitalPurchase", "Capital Purchase", input.capitalPurchase),

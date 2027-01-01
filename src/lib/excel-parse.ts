@@ -166,8 +166,8 @@ function unzip(buffer: Uint8Array): Map<string, Uint8Array> {
     const nameLen = view.getUint16(i + 26, true);
     const extraLen = view.getUint16(i + 28, true);
     const name = decodeUtf8(buffer.subarray(i + 30, i + 30 + nameLen));
-    let dataStart = i + 30 + nameLen + extraLen;
-    let size = compSize;
+    const dataStart = i + 30 + nameLen + extraLen;
+    const size = compSize;
     if (flags & 8) {
       throw new Error("Excel file uses an unsupported ZIP layout. Save as .xlsx or .csv and try again.");
     }

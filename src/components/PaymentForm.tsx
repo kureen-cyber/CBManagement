@@ -6,6 +6,7 @@ import { CategoryInput } from "@/components/CategoryInput";
 import { formatTTD, fromCents } from "@/lib/money";
 import { DEFERRED_PAYMENT_CODE, DEFERRED_PAYMENT_LABEL } from "@/lib/receivables";
 import { appTodayIsoDate } from "@/lib/timezone";
+import { OUTGOING_PAYMENT_METHODS } from "@/lib/constants";
 
 type InvoiceOption = {
   id: string;
@@ -326,9 +327,11 @@ export function PaymentForm({
             }
           }}
         >
-          <option value="CASH">Cash</option>
-          <option value="BANK">Bank</option>
-          <option value="CARD">Card</option>
+          {OUTGOING_PAYMENT_METHODS.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
           {!isOutgoing ? (
             <>
               <option value="DEBIT">Debit card</option>

@@ -30,7 +30,7 @@ import {
 const BACKFILL_LOCK = "__ledger_backfill__";
 const TAX_LOAN_REPAIR = "ledger_tax_loan_v2";
 const RECEIPT_AR_REPAIR = "ledger_receipt_ar_v3";
-const PRESTART_VOID = "ledger_prestart_v1";
+const PRESTART_VOID = "ledger_prestart_v2";
 
 function openingFromCompany(company: {
   incomeStatementCashOnHandCents: number;
@@ -160,8 +160,14 @@ async function collapseDuplicateJournals(companyId: string, actorUserId?: string
   }
 }
 
-/** Keep historical records, but do not let activity before books start hit the open P&L. */
-async function voidPreStartLedgers(companyId: string, actorUserId?: string | null) {
+function preBooksWhere(dateField: string, start: Date, setAt: Date) {
+  return {
+    OR: [{ [dateField]: { lt: start } }, { createdAt: { lte: setAt } }],
+  };
+}
+
+/** Keep historical records, but do not let pre-set activity hit the open P&L. */
+export async function voidPreStartLedgers(companyId: string, actorUserId?: string | null) {
   const done = await prisma.auditEvent.findFirst({
     where: { companyId, action: PRESTART_VOID },
     select: { id: true },
@@ -171,18 +177,10 @@ async function voidPreStartLedgers(companyId: string, actorUserId?: string | nul
   const company = await prisma.company.findFirst({ where: { id: companyId } });
   if (!company) return;
   const setup = incomeStatementSetupFromCompany(company);
-  if (!setup) {
-    await recordAudit({
-      companyId,
-      actorUserId,
-      action: PRESTART_VOID,
-      entityType: "Company",
-      entityId: companyId,
-      details: "Skipped — books not set",
-    });
-    return;
-  }
+  if (!setup) return;
+
   const start = setup.startAt;
+  const setAt = setup.setAt;
 
   const active = await prisma.journalEntry.findMany({
     where: {
@@ -208,6 +206,10 @@ async function voidPreStartLedgers(companyId: string, actorUserId?: string | nul
         .map((j) => j.sourceId),
     ),
   ];
+  for (const j of active.filter((row) => row.sourceType === "payable_settlement")) {
+    const payId = j.sourceId.split(":")[1];
+    if (payId) paymentIds.push(payId);
+  }
   const invoiceIds = [
     ...new Set(active.filter((j) => j.sourceType === "invoice").map((j) => j.sourceId)),
   ];
@@ -223,37 +225,38 @@ async function voidPreStartLedgers(companyId: string, actorUserId?: string | nul
   const [preExpenses, prePayments, preInvoices, preSales, prePurchases] = await Promise.all([
     expenseIds.length
       ? prisma.expense.findMany({
-          where: { id: { in: expenseIds }, date: { lt: start } },
+          where: { id: { in: expenseIds }, ...preBooksWhere("date", start, setAt) },
           select: { id: true },
         })
       : [],
     paymentIds.length
       ? prisma.payment.findMany({
-          where: { id: { in: paymentIds }, paidAt: { lt: start } },
+          where: { id: { in: [...new Set(paymentIds)] }, ...preBooksWhere("paidAt", start, setAt) },
           select: { id: true },
         })
       : [],
     invoiceIds.length
       ? prisma.invoice.findMany({
-          where: { id: { in: invoiceIds }, issueDate: { lt: start } },
+          where: { id: { in: invoiceIds }, ...preBooksWhere("issueDate", start, setAt) },
           select: { id: true },
         })
       : [],
     saleIds.length
       ? prisma.sale.findMany({
-          where: { id: { in: saleIds }, soldAt: { lt: start } },
+          where: { id: { in: saleIds }, ...preBooksWhere("soldAt", start, setAt) },
           select: { id: true },
         })
       : [],
     payableIds.length
       ? prisma.supplierPurchase.findMany({
-          where: { id: { in: payableIds }, purchasedAt: { lt: start } },
+          where: { id: { in: payableIds }, ...preBooksWhere("purchasedAt", start, setAt) },
           select: { id: true, settledPaymentId: true },
         })
       : [],
   ]);
 
   const drop = new Set<string>();
+  const prePayIds = new Set(prePayments.map((p) => p.id));
   for (const e of preExpenses) drop.add(`expense:${e.id}`);
   for (const p of prePayments) {
     drop.add(`salary:${p.id}`);
@@ -271,6 +274,11 @@ async function voidPreStartLedgers(companyId: string, actorUserId?: string | nul
     drop.add(`deferred_payable:${row.id}`);
     if (row.settledPaymentId) drop.add(`payable_settlement:${row.id}:${row.settledPaymentId}`);
   }
+  for (const entry of active) {
+    if (entry.sourceType !== "payable_settlement") continue;
+    const payId = entry.sourceId.split(":")[1];
+    if (payId && prePayIds.has(payId)) drop.add(`${entry.sourceType}:${entry.sourceId}`);
+  }
 
   for (const entry of active) {
     if (!drop.has(`${entry.sourceType}:${entry.sourceId}`)) continue;
@@ -283,7 +291,7 @@ async function voidPreStartLedgers(companyId: string, actorUserId?: string | nul
     action: PRESTART_VOID,
     entityType: "Company",
     entityId: companyId,
-    details: "Voided journals for activity dated before books start",
+    details: "Voided journals entered or dated before the income statement was set",
   });
 }
 

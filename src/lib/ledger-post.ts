@@ -1,8 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import {
-  companyBooksStartAt,
+  companyBooksBounds,
   expenseJournalLines,
-  isBeforeBooksStart,
+  isPreOpenBooksActivity,
   postJournal,
   voidJournal,
   type LedgerLine,
@@ -12,12 +12,13 @@ import { isOwnerEmployee } from "@/lib/owner-drawings";
 async function skipBeforeBooksStart(opts: {
   companyId: string;
   date: Date;
+  createdAt?: Date | null;
   sourceType: string;
   sourceId: string;
   actorUserId?: string | null;
 }) {
-  const startAt = await companyBooksStartAt(opts.companyId);
-  if (!isBeforeBooksStart(opts.date, startAt)) return false;
+  const books = await companyBooksBounds(opts.companyId);
+  if (!isPreOpenBooksActivity(opts.date, opts.createdAt, books)) return false;
   await voidJournal({
     companyId: opts.companyId,
     sourceType: opts.sourceType,
@@ -37,6 +38,7 @@ export async function postExpenseToLedger(
     await skipBeforeBooksStart({
       companyId: expense.companyId,
       date: expense.date,
+      createdAt: expense.createdAt,
       sourceType: "expense",
       sourceId: expense.id,
       actorUserId,
@@ -80,6 +82,7 @@ export async function postLoanProceedsToLedger(
     await skipBeforeBooksStart({
       companyId: pay.companyId,
       date: pay.paidAt,
+      createdAt: pay.createdAt,
       sourceType: "loan_proceeds",
       sourceId: pay.id,
       actorUserId,
@@ -116,6 +119,7 @@ export async function postLoanRepaymentToLedger(
     await skipBeforeBooksStart({
       companyId: pay.companyId,
       date: pay.paidAt,
+      createdAt: pay.createdAt,
       sourceType: "loan_repay",
       sourceId: pay.id,
       actorUserId,
@@ -150,6 +154,7 @@ export async function postOwnerCapitalToLedger(
     await skipBeforeBooksStart({
       companyId: pay.companyId,
       date: pay.paidAt,
+      createdAt: pay.createdAt,
       sourceType: "owner_capital",
       sourceId: pay.id,
       actorUserId,
@@ -181,6 +186,7 @@ export async function postSalaryToLedger(paymentId: string, actorUserId?: string
     await skipBeforeBooksStart({
       companyId: pay.companyId,
       date: pay.paidAt,
+      createdAt: pay.createdAt,
       sourceType: "salary",
       sourceId: pay.id,
       actorUserId,
@@ -210,6 +216,7 @@ export async function postInvoiceIssueToLedger(invoiceId: string, actorUserId?: 
     await skipBeforeBooksStart({
       companyId: inv.companyId,
       date: inv.issueDate,
+      createdAt: inv.createdAt,
       sourceType: "invoice",
       sourceId: inv.id,
       actorUserId,
@@ -252,6 +259,7 @@ export async function postReceivableCashToLedger(paymentId: string, actorUserId?
     await skipBeforeBooksStart({
       companyId: pay.companyId,
       date: pay.paidAt,
+      createdAt: pay.createdAt,
       sourceType: "receipt",
       sourceId: pay.id,
       actorUserId,
@@ -283,6 +291,7 @@ export async function postDeferredSupplierToLedger(
     await skipBeforeBooksStart({
       companyId: row.companyId,
       date: row.purchasedAt,
+      createdAt: row.createdAt,
       sourceType: "deferred_payable",
       sourceId: row.id,
       actorUserId,
@@ -316,6 +325,7 @@ export async function postPayableSettlementToLedger(
     await skipBeforeBooksStart({
       companyId: row.companyId,
       date: pay.paidAt,
+      createdAt: pay.createdAt,
       sourceType: "payable_settlement",
       sourceId: `${row.id}:${pay.id}`,
       actorUserId,
@@ -354,6 +364,7 @@ export async function postSaleToLedger(saleId: string, actorUserId?: string | nu
     await skipBeforeBooksStart({
       companyId: sale.companyId,
       date: sale.soldAt,
+      createdAt: sale.createdAt,
       sourceType: sale.isRefund ? "sale_refund" : "sale",
       sourceId: sale.id,
       actorUserId,

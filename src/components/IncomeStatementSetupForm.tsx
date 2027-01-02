@@ -8,11 +8,15 @@ export function IncomeStatementSetupForm({
   startMonthLabel,
   openingInventoryCents,
   mode = "create",
+  setAtLabel,
+  openingsUpdatedAtLabel,
   defaults,
 }: {
   startMonthLabel: string;
   openingInventoryCents: number;
   mode?: "create" | "update";
+  setAtLabel?: string | null;
+  openingsUpdatedAtLabel?: string | null;
   defaults?: {
     cashOnHandCents: number;
     reserveCents: number;
@@ -74,6 +78,17 @@ export function IncomeStatementSetupForm({
           {isUpdate ? "Update opening balances" : "Set income statement"}
         </button>
       </div>
+      {setAtLabel ? (
+        <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+          Income statement set {setAtLabel} (Trinidad time). Records entered at or before that
+          moment, or dated in a previous month, stay as history and do not hit the current month.
+        </p>
+      ) : null}
+      {isUpdate && openingsUpdatedAtLabel ? (
+        <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+          Opening balances last saved {openingsUpdatedAtLabel} (Trinidad time).
+        </p>
+      ) : null}
 
       {open ? (
       <>

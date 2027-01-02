@@ -320,6 +320,177 @@ export function isPreOpenBooksActivity(
   return false;
 }
 
+const PAYMENT_JOURNAL_TYPES = [
+  "salary",
+  "loan_proceeds",
+  "loan_repay",
+  "owner_capital",
+  "receipt",
+] as const;
+
+type JournalSourceRef = { sourceType: string; sourceId: string };
+
+type SourceActivity = { date: Date; createdAt: Date };
+
+function sourceKey(sourceType: string, sourceId: string) {
+  return `${sourceType}:${sourceId}`;
+}
+
+async function loadSourceActivity(
+  companyId: string,
+  refs: JournalSourceRef[],
+): Promise<Map<string, SourceActivity>> {
+  const map = new Map<string, SourceActivity>();
+  const expenseIds = [...new Set(refs.filter((r) => r.sourceType === "expense").map((r) => r.sourceId))];
+  const paymentIds = [
+    ...new Set(
+      refs
+        .filter((r) => (PAYMENT_JOURNAL_TYPES as readonly string[]).includes(r.sourceType))
+        .map((r) => r.sourceId),
+    ),
+  ];
+  for (const r of refs.filter((row) => row.sourceType === "payable_settlement")) {
+    const payId = r.sourceId.split(":")[1];
+    if (payId) paymentIds.push(payId);
+  }
+  const invoiceIds = [...new Set(refs.filter((r) => r.sourceType === "invoice").map((r) => r.sourceId))];
+  const saleIds = [
+    ...new Set(
+      refs.filter((r) => r.sourceType === "sale" || r.sourceType === "sale_refund").map((r) => r.sourceId),
+    ),
+  ];
+  const payableIds = [
+    ...new Set(refs.filter((r) => r.sourceType === "deferred_payable").map((r) => r.sourceId)),
+  ];
+
+  const [expenses, payments, invoices, sales, purchases] = await Promise.all([
+    expenseIds.length
+      ? prisma.expense.findMany({
+          where: { id: { in: expenseIds }, companyId },
+          select: { id: true, date: true, createdAt: true },
+        })
+      : [],
+    paymentIds.length
+      ? prisma.payment.findMany({
+          where: { id: { in: [...new Set(paymentIds)] }, companyId },
+          select: { id: true, paidAt: true, createdAt: true },
+        })
+      : [],
+    invoiceIds.length
+      ? prisma.invoice.findMany({
+          where: { id: { in: invoiceIds }, companyId },
+          select: { id: true, issueDate: true, createdAt: true },
+        })
+      : [],
+    saleIds.length
+      ? prisma.sale.findMany({
+          where: { id: { in: saleIds }, companyId },
+          select: { id: true, soldAt: true, createdAt: true },
+        })
+      : [],
+    payableIds.length
+      ? prisma.supplierPurchase.findMany({
+          where: { id: { in: payableIds }, companyId },
+          select: { id: true, purchasedAt: true, createdAt: true },
+        })
+      : [],
+  ]);
+
+  for (const e of expenses) map.set(sourceKey("expense", e.id), { date: e.date, createdAt: e.createdAt });
+  for (const p of payments) {
+    const activity = { date: p.paidAt, createdAt: p.createdAt };
+    for (const t of PAYMENT_JOURNAL_TYPES) map.set(sourceKey(t, p.id), activity);
+  }
+  for (const inv of invoices) {
+    map.set(sourceKey("invoice", inv.id), { date: inv.issueDate, createdAt: inv.createdAt });
+  }
+  for (const s of sales) {
+    const activity = { date: s.soldAt, createdAt: s.createdAt };
+    map.set(sourceKey("sale", s.id), activity);
+    map.set(sourceKey("sale_refund", s.id), activity);
+  }
+  for (const row of purchases) {
+    map.set(sourceKey("deferred_payable", row.id), {
+      date: row.purchasedAt,
+      createdAt: row.createdAt,
+    });
+  }
+  for (const r of refs.filter((row) => row.sourceType === "payable_settlement")) {
+    const payId = r.sourceId.split(":")[1];
+    if (!payId) continue;
+    const pay = payments.find((p) => p.id === payId);
+    if (pay) {
+      map.set(sourceKey(r.sourceType, r.sourceId), { date: pay.paidAt, createdAt: pay.createdAt });
+    }
+  }
+  return map;
+}
+
+async function resolvePnlActivity(
+  companyId: string,
+  entries: { sourceType: string; sourceId: string }[],
+): Promise<Map<string, SourceActivity | null>> {
+  const resolved = new Map<string, SourceActivity | null>();
+  const operational: JournalSourceRef[] = [];
+  const reversalIds: string[] = [];
+
+  for (const entry of entries) {
+    const key = sourceKey(entry.sourceType, entry.sourceId);
+    if (entry.sourceType === "opening") {
+      resolved.set(key, null);
+      continue;
+    }
+    if (entry.sourceType.endsWith("_reversal")) {
+      reversalIds.push(entry.sourceId);
+      continue;
+    }
+    operational.push(entry);
+  }
+
+  const originals =
+    reversalIds.length > 0
+      ? await prisma.journalEntry.findMany({
+          where: { id: { in: reversalIds }, companyId },
+          select: { id: true, sourceType: true, sourceId: true },
+        })
+      : [];
+  const originalById = new Map(originals.map((o) => [o.id, o]));
+  for (const entry of entries) {
+    if (!entry.sourceType.endsWith("_reversal")) continue;
+    const original = originalById.get(entry.sourceId);
+    if (original) operational.push(original);
+  }
+
+  const activity = await loadSourceActivity(companyId, operational);
+
+  for (const entry of entries) {
+    const key = sourceKey(entry.sourceType, entry.sourceId);
+    if (resolved.has(key)) continue;
+    if (entry.sourceType.endsWith("_reversal")) {
+      const original = originalById.get(entry.sourceId);
+      resolved.set(
+        key,
+        original ? activity.get(sourceKey(original.sourceType, original.sourceId)) ?? null : null,
+      );
+      continue;
+    }
+    resolved.set(key, activity.get(key) ?? null);
+  }
+  return resolved;
+}
+
+function activityBelongsOnMonth(
+  activity: SourceActivity | null | undefined,
+  books: CompanyBooksBounds | null,
+  year: number,
+  monthIndex: number,
+) {
+  if (!books || !activity) return false;
+  if (isPreOpenBooksActivity(activity.date, activity.createdAt, books)) return false;
+  const parts = appYearMonth(activity.date);
+  return Boolean(parts && parts.year === year && parts.monthIndex === monthIndex);
+}
+
 export async function voidJournal(input: {
   companyId: string;
   sourceType: string;
@@ -622,18 +793,33 @@ export async function fetchGlIncomeStatement(
   await ensureChartOfAccounts(companyId);
   const start = startOfAppCalendarMonth(year, month - 1);
   const end = endOfAppCalendarMonth(year, month - 1);
-  const accounts = await prisma.account.findMany({ where: { companyId }, orderBy: { code: "asc" } });
-  const lines = await prisma.journalLine.findMany({
-    where: {
-      entry: { companyId, reversedAt: null, date: { gte: start, lte: end } },
-    },
-    select: { accountId: true, debit: true, credit: true },
-  });
+  const monthIndex = month - 1;
+  const [books, accounts, lines] = await Promise.all([
+    companyBooksBounds(companyId),
+    prisma.account.findMany({ where: { companyId }, orderBy: { code: "asc" } }),
+    prisma.journalLine.findMany({
+      where: {
+        entry: { companyId, reversedAt: null, date: { gte: start, lte: end } },
+      },
+      select: {
+        accountId: true,
+        debit: true,
+        credit: true,
+        entry: { select: { sourceType: true, sourceId: true } },
+      },
+    }),
+  ]);
+  const activityBySource = await resolvePnlActivity(
+    companyId,
+    lines.map((l) => l.entry),
+  );
   const sums = new Map<string, number>();
   for (const a of accounts) sums.set(a.id, 0);
   for (const l of lines) {
     const acc = accounts.find((a) => a.id === l.accountId);
     if (!acc) continue;
+    const activity = activityBySource.get(sourceKey(l.entry.sourceType, l.entry.sourceId));
+    if (!activityBelongsOnMonth(activity, books, year, monthIndex)) continue;
     sums.set(acc.id, (sums.get(acc.id) || 0) + pnlSignedAmount(acc.type, l.debit, l.credit));
   }
 
@@ -658,18 +844,25 @@ export async function fetchGlIncomeStatementYear(
   await ensureChartOfAccounts(companyId);
   const start = startOfAppYear(year);
   const end = endOfAppYear(year);
-  const accounts = await prisma.account.findMany({ where: { companyId }, orderBy: { code: "asc" } });
-  const lines = await prisma.journalLine.findMany({
-    where: {
-      entry: { companyId, reversedAt: null, date: { gte: start, lte: end } },
-    },
-    select: {
-      accountId: true,
-      debit: true,
-      credit: true,
-      entry: { select: { date: true } },
-    },
-  });
+  const [books, accounts, lines] = await Promise.all([
+    companyBooksBounds(companyId),
+    prisma.account.findMany({ where: { companyId }, orderBy: { code: "asc" } }),
+    prisma.journalLine.findMany({
+      where: {
+        entry: { companyId, reversedAt: null, date: { gte: start, lte: end } },
+      },
+      select: {
+        accountId: true,
+        debit: true,
+        credit: true,
+        entry: { select: { sourceType: true, sourceId: true } },
+      },
+    }),
+  ]);
+  const activityBySource = await resolvePnlActivity(
+    companyId,
+    lines.map((l) => l.entry),
+  );
 
   const monthly = Array.from({ length: 12 }, () => {
     const sums = new Map<string, number>();
@@ -680,8 +873,11 @@ export async function fetchGlIncomeStatementYear(
   for (const l of lines) {
     const acc = accounts.find((a) => a.id === l.accountId);
     if (!acc) continue;
-    const parts = appYearMonth(l.entry.date);
+    const activity = activityBySource.get(sourceKey(l.entry.sourceType, l.entry.sourceId));
+    if (!activity) continue;
+    const parts = appYearMonth(activity.date);
     if (!parts || parts.year !== year) continue;
+    if (!activityBelongsOnMonth(activity, books, year, parts.monthIndex)) continue;
     const bucket = monthly[parts.monthIndex];
     if (!bucket) continue;
     bucket.set(acc.id, (bucket.get(acc.id) || 0) + pnlSignedAmount(acc.type, l.debit, l.credit));

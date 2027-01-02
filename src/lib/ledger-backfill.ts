@@ -168,12 +168,6 @@ function preBooksWhere(dateField: string, start: Date, setAt: Date) {
 
 /** Keep historical records, but do not let pre-set activity hit the open P&L. */
 export async function voidPreStartLedgers(companyId: string, actorUserId?: string | null) {
-  const done = await prisma.auditEvent.findFirst({
-    where: { companyId, action: PRESTART_VOID },
-    select: { id: true },
-  });
-  if (done) return;
-
   const company = await prisma.company.findFirst({ where: { id: companyId } });
   if (!company) return;
   const setup = incomeStatementSetupFromCompany(company);
@@ -280,19 +274,23 @@ export async function voidPreStartLedgers(companyId: string, actorUserId?: strin
     if (payId && prePayIds.has(payId)) drop.add(`${entry.sourceType}:${entry.sourceId}`);
   }
 
+  let reversed = 0;
   for (const entry of active) {
     if (!drop.has(`${entry.sourceType}:${entry.sourceId}`)) continue;
     await reverseJournalById(entry.id, actorUserId);
+    reversed += 1;
   }
 
-  await recordAudit({
-    companyId,
-    actorUserId,
-    action: PRESTART_VOID,
-    entityType: "Company",
-    entityId: companyId,
-    details: "Voided journals entered or dated before the income statement was set",
-  });
+  if (reversed > 0) {
+    await recordAudit({
+      companyId,
+      actorUserId,
+      action: PRESTART_VOID,
+      entityType: "Company",
+      entityId: companyId,
+      details: `Reversed ${reversed} journal(s) entered or dated before the income statement was set`,
+    });
+  }
 }
 
 export async function ensureLedgerBackfilled(companyId: string, actorUserId?: string | null) {

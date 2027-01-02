@@ -88,6 +88,7 @@ export type IncomeStatementRow = {
 export type IncomeStatementSetup = {
   setAt: Date;
   startAt: Date;
+  openingsUpdatedAt: Date;
   cashOnHandCents: number;
   reserveCents: number;
   openingInventoryCents: number;
@@ -153,6 +154,7 @@ function inboundMoveValueCents(
 export function incomeStatementSetupFromCompany(company: {
   incomeStatementSetAt?: Date | null;
   incomeStatementStartAt?: Date | null;
+  incomeStatementOpeningsUpdatedAt?: Date | null;
   incomeStatementCashOnHandCents?: number | null;
   incomeStatementReserveCents?: number | null;
   incomeStatementOpeningInventoryCents?: number | null;
@@ -161,6 +163,7 @@ export function incomeStatementSetupFromCompany(company: {
   return {
     setAt: company.incomeStatementSetAt,
     startAt: company.incomeStatementStartAt,
+    openingsUpdatedAt: company.incomeStatementOpeningsUpdatedAt ?? company.incomeStatementSetAt,
     cashOnHandCents: Math.max(0, company.incomeStatementCashOnHandCents ?? 0),
     reserveCents: Math.max(0, company.incomeStatementReserveCents ?? 0),
     openingInventoryCents: Math.max(0, company.incomeStatementOpeningInventoryCents ?? 0),
@@ -317,6 +320,7 @@ export async function fetchMonthlyIncomeStatement(
       moneyMixReservePct: true,
       incomeStatementSetAt: true,
       incomeStatementStartAt: true,
+      incomeStatementOpeningsUpdatedAt: true,
       incomeStatementCashOnHandCents: true,
       incomeStatementReserveCents: true,
       incomeStatementOpeningInventoryCents: true,

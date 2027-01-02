@@ -27,6 +27,7 @@ import {
 } from "@/lib/money-mix";
 import {
   appYearMonth,
+  formatAppDateTime,
   formatAppMonthYear,
   startOfAppMonth,
 } from "@/lib/timezone";
@@ -327,6 +328,8 @@ export default async function FinancialReportsPage({
                 mode="update"
                 startMonthLabel={formatAppMonthYear(setup.startAt)}
                 openingInventoryCents={company.incomeStatementOpeningInventoryCents}
+                setAtLabel={formatAppDateTime(setup.setAt)}
+                openingsUpdatedAtLabel={formatAppDateTime(setup.openingsUpdatedAt)}
                 defaults={{
                   cashOnHandCents: company.incomeStatementCashOnHandCents,
                   reserveCents: company.incomeStatementReserveCents,
@@ -342,9 +345,10 @@ export default async function FinancialReportsPage({
               <div className="stack">
                 {setup ? (
                   <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
-                    Books from {formatAppMonthYear(setup.startAt)}. Activity dated before that
-                    stays in Payments and expenses as history — it is already in opening cash and
-                    does not hit this statement. Figures below are posted journals
+                    Books from {formatAppMonthYear(setup.startAt)}, set {formatAppDateTime(setup.setAt)}.
+                    Opening balances last saved {formatAppDateTime(setup.openingsUpdatedAt)}. Activity
+                    entered at or before the set time, or dated in a previous month, stays as history
+                    and does not appear on this month. Figures below are posted journals
                     {incomeView === "yearly" ? " for the selected year" : " for the selected month"}.
                   </p>
                 ) : (

@@ -100,6 +100,8 @@ model Company {
   /// When set, income statement auto-calcs from the 1st of this month (Trinidad time)
   incomeStatementSetAt                 DateTime?
   incomeStatementStartAt               DateTime?
+  /// Last time opening balances were saved (set or update)
+  incomeStatementOpeningsUpdatedAt     DateTime?
   members                              CompanyMember[]
   customers                            Customer[]
   discountPresets                      DiscountPreset[]

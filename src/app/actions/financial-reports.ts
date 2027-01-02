@@ -96,6 +96,7 @@ export async function setIncomeStatement(input: {
     data: {
       incomeStatementSetAt: setAt,
       incomeStatementStartAt: startAt,
+      incomeStatementOpeningsUpdatedAt: setAt,
       incomeStatementCashOnHandCents: cashOnHandCents,
       incomeStatementReserveCents: reserveCents,
       incomeStatementOpeningInventoryCents: openingInventoryCents,
@@ -163,6 +164,7 @@ export async function updateOpeningBalances(input: {
     return { error: err instanceof Error ? err.message : "Invalid opening amounts" };
   }
 
+  const openingsUpdatedAt = new Date();
   await prisma.company.update({
     where: { id: companyId },
     data: {
@@ -172,6 +174,7 @@ export async function updateOpeningBalances(input: {
       incomeStatementApCents: apCents,
       incomeStatementLoanCents: loanCents,
       incomeStatementVatCents: vatCents,
+      incomeStatementOpeningsUpdatedAt: openingsUpdatedAt,
     },
   });
 
@@ -188,6 +191,7 @@ export async function updateOpeningBalances(input: {
       date: setup.startAt,
       actorUserId: user.id,
     });
+    await voidPreStartLedgers(companyId, user.id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not post opening balances" };
   }

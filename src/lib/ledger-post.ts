@@ -1,11 +1,31 @@
 import { prisma } from "@/lib/prisma";
 import {
+  companyBooksStartAt,
   expenseJournalLines,
+  isBeforeBooksStart,
   postJournal,
   voidJournal,
   type LedgerLine,
 } from "@/lib/ledger";
 import { isOwnerEmployee } from "@/lib/owner-drawings";
+
+async function skipBeforeBooksStart(opts: {
+  companyId: string;
+  date: Date;
+  sourceType: string;
+  sourceId: string;
+  actorUserId?: string | null;
+}) {
+  const startAt = await companyBooksStartAt(opts.companyId);
+  if (!isBeforeBooksStart(opts.date, startAt)) return false;
+  await voidJournal({
+    companyId: opts.companyId,
+    sourceType: opts.sourceType,
+    sourceId: opts.sourceId,
+    actorUserId: opts.actorUserId,
+  });
+  return true;
+}
 
 export async function postExpenseToLedger(
   expenseId: string,
@@ -13,6 +33,17 @@ export async function postExpenseToLedger(
 ) {
   const expense = await prisma.expense.findFirst({ where: { id: expenseId } });
   if (!expense) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: expense.companyId,
+      date: expense.date,
+      sourceType: "expense",
+      sourceId: expense.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   const lines = expenseJournalLines({
     category: expense.category,
     amount: expense.amount,
@@ -45,6 +76,17 @@ export async function postLoanProceedsToLedger(
 ) {
   const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
   if (!pay) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: pay.companyId,
+      date: pay.paidAt,
+      sourceType: "loan_proceeds",
+      sourceId: pay.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   const cash = Math.max(0, pay.amount);
   const interest = Math.max(0, pay.interestCents ?? 0);
   const principal = Math.max(0, pay.principalCents ?? cash + interest);
@@ -70,6 +112,17 @@ export async function postLoanRepaymentToLedger(
 ) {
   const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
   if (!pay || pay.amount <= 0) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: pay.companyId,
+      date: pay.paidAt,
+      sourceType: "loan_repay",
+      sourceId: pay.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   const cash = pay.amount;
   const interest = Math.max(0, Math.min(cash, pay.interestCents ?? 0));
   const principal = Math.max(0, pay.principalCents ?? cash - interest);
@@ -93,6 +146,17 @@ export async function postOwnerCapitalToLedger(
 ) {
   const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
   if (!pay || pay.amount <= 0) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: pay.companyId,
+      date: pay.paidAt,
+      sourceType: "owner_capital",
+      sourceId: pay.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   await postJournal({
     companyId: pay.companyId,
     date: pay.paidAt,
@@ -113,6 +177,17 @@ export async function postSalaryToLedger(paymentId: string, actorUserId?: string
     include: { employee: { select: { systemRole: true } } },
   });
   if (!pay || pay.amount <= 0) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: pay.companyId,
+      date: pay.paidAt,
+      sourceType: "salary",
+      sourceId: pay.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   const drawings = isOwnerEmployee(pay.employee);
   await postJournal({
     companyId: pay.companyId,
@@ -131,6 +206,17 @@ export async function postSalaryToLedger(paymentId: string, actorUserId?: string
 export async function postInvoiceIssueToLedger(invoiceId: string, actorUserId?: string | null) {
   const inv = await prisma.invoice.findFirst({ where: { id: invoiceId } });
   if (!inv || inv.total <= 0) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: inv.companyId,
+      date: inv.issueDate,
+      sourceType: "invoice",
+      sourceId: inv.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   if (inv.status === "VOID" || inv.status === "CANCELLED") {
     await voidJournal({
       companyId: inv.companyId,
@@ -162,6 +248,17 @@ export async function postReceivableCashToLedger(paymentId: string, actorUserId?
   const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
   if (!pay || pay.amount <= 0) return;
   if (pay.supplierId || pay.employeeId) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: pay.companyId,
+      date: pay.paidAt,
+      sourceType: "receipt",
+      sourceId: pay.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   await postJournal({
     companyId: pay.companyId,
     date: pay.paidAt,
@@ -182,6 +279,17 @@ export async function postDeferredSupplierToLedger(
 ) {
   const row = await prisma.supplierPurchase.findFirst({ where: { id: purchaseId } });
   if (!row || row.totalCost <= 0) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: row.companyId,
+      date: row.purchasedAt,
+      sourceType: "deferred_payable",
+      sourceId: row.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   await postJournal({
     companyId: row.companyId,
     date: row.purchasedAt,
@@ -204,6 +312,17 @@ export async function postPayableSettlementToLedger(
   const row = await prisma.supplierPurchase.findFirst({ where: { id: purchaseId } });
   const pay = await prisma.payment.findFirst({ where: { id: paymentId } });
   if (!row || !pay || pay.amount <= 0) return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: row.companyId,
+      date: pay.paidAt,
+      sourceType: "payable_settlement",
+      sourceId: `${row.id}:${pay.id}`,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
   await postJournal({
     companyId: row.companyId,
     date: pay.paidAt,
@@ -231,6 +350,17 @@ export async function postSaleToLedger(saleId: string, actorUserId?: string | nu
     },
   });
   if (!sale || sale.status !== "COMPLETED") return;
+  if (
+    await skipBeforeBooksStart({
+      companyId: sale.companyId,
+      date: sale.soldAt,
+      sourceType: sale.isRefund ? "sale_refund" : "sale",
+      sourceId: sale.id,
+      actorUserId,
+    })
+  ) {
+    return;
+  }
 
   const { parseVariableOptions, resolveSaleUnitCost } = await import("@/lib/product-variables");
   let cogs = 0;

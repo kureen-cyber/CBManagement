@@ -334,8 +334,10 @@ export default async function FinancialReportsPage({
               <div className="stack">
                 {setup ? (
                   <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
-                    Books from {formatAppMonthYear(setup.startAt)}. Figures below are posted
-                    journals{incomeView === "yearly" ? " for the selected year" : " for the selected month"}.
+                    Books from {formatAppMonthYear(setup.startAt)}. Activity dated before that
+                    stays in Payments and expenses as history — it is already in opening cash and
+                    does not hit this statement. Figures below are posted journals
+                    {incomeView === "yearly" ? " for the selected year" : " for the selected month"}.
                   </p>
                 ) : (
                   <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>

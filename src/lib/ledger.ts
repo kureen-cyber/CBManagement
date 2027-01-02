@@ -287,17 +287,37 @@ export async function reverseJournalById(entryId: string, actorUserId?: string |
   });
 }
 
-export async function companyBooksStartAt(companyId: string): Promise<Date | null> {
+export type CompanyBooksBounds = { startAt: Date; setAt: Date };
+
+export async function companyBooksBounds(
+  companyId: string,
+): Promise<CompanyBooksBounds | null> {
   const company = await prisma.company.findFirst({
     where: { id: companyId },
     select: { incomeStatementSetAt: true, incomeStatementStartAt: true },
   });
   if (!company?.incomeStatementSetAt || !company.incomeStatementStartAt) return null;
-  return company.incomeStatementStartAt;
+  return { startAt: company.incomeStatementStartAt, setAt: company.incomeStatementSetAt };
+}
+
+export async function companyBooksStartAt(companyId: string): Promise<Date | null> {
+  return (await companyBooksBounds(companyId))?.startAt ?? null;
 }
 
 export function isBeforeBooksStart(date: Date, startAt: Date | null | undefined) {
   return Boolean(startAt && date.getTime() < startAt.getTime());
+}
+
+/** Document dated before the books month, or entered at/before the owner set the statement. */
+export function isPreOpenBooksActivity(
+  date: Date,
+  createdAt: Date | null | undefined,
+  books: CompanyBooksBounds | null | undefined,
+) {
+  if (!books) return false;
+  if (date.getTime() < books.startAt.getTime()) return true;
+  if (createdAt && createdAt.getTime() <= books.setAt.getTime()) return true;
+  return false;
 }
 
 export async function voidJournal(input: {

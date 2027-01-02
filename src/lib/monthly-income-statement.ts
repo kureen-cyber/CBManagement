@@ -233,7 +233,7 @@ async function loadTrackedInventory(companyId: string) {
             },
           },
         },
-        sale: { select: { soldAt: true, isRefund: true } },
+        sale: { select: { soldAt: true, createdAt: true, isRefund: true } },
       },
     }),
   ]);
@@ -398,6 +398,7 @@ export async function fetchMonthlyIncomeStatement(
       select: {
         amount: true,
         paidAt: true,
+        createdAt: true,
         invoiceId: true,
         saleId: true,
         employeeId: true,
@@ -417,6 +418,7 @@ export async function fetchMonthlyIncomeStatement(
         category: true,
         amount: true,
         date: true,
+        createdAt: true,
         paymentId: true,
         payment: { select: { kind: true, employeeId: true, supplierId: true } },
       },
@@ -466,6 +468,7 @@ export async function fetchMonthlyIncomeStatement(
 
   for (const line of saleLines) {
     const soldAt = line.sale.soldAt;
+    if (line.sale.createdAt <= setup.setAt) continue;
     if (soldAt < setup.startAt || soldAt > yearEnd) continue;
     const service = Boolean(line.product?.isService);
     if (service) addToSlot(serviceIncome, soldAt, line.lineTotal);
@@ -481,6 +484,7 @@ export async function fetchMonthlyIncomeStatement(
   }
 
   for (const pay of payments) {
+    if (pay.createdAt <= setup.setAt) continue;
     const payKind = String(pay.kind || "").toUpperCase();
     if (payKind === PAYMENT_KIND_LOAN) {
       addToSlot(loanProceeds, pay.paidAt, pay.amount);
@@ -519,6 +523,7 @@ export async function fetchMonthlyIncomeStatement(
   }
 
   for (const expense of expenses) {
+    if (expense.createdAt <= setup.setAt) continue;
     const amount = expense.amount;
     const cat = expense.category || "";
     // Companion of a salary/drawing payment — wages already counted on the Payment.
@@ -599,6 +604,7 @@ export async function fetchMonthlyIncomeStatement(
   for (const line of saleLines) {
     if (!line.product || line.product.isService) continue;
     const soldAt = line.sale.soldAt;
+    if (line.sale.createdAt <= setup.setAt) continue;
     if (soldAt < setup.startAt || soldAt > yearEnd) continue;
     const variables = line.product.variables.map((v) => ({
       name: v.name,

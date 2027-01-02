@@ -7,6 +7,7 @@ import {
   postOpeningBalances,
   reopenAccountingPeriod,
 } from "@/lib/ledger";
+import { voidPreStartLedgers } from "@/lib/ledger-backfill";
 import { sendEmail } from "@/lib/email";
 import { isValidEmail } from "@/lib/document-email";
 import { formatTTD, toCents } from "@/lib/money";
@@ -118,6 +119,7 @@ export async function setIncomeStatement(input: {
       date: startAt,
       actorUserId: user.id,
     });
+    await voidPreStartLedgers(companyId, user.id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not post opening balances" };
   }

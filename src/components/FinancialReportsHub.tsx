@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 
 export type FinancialSection =
   | "income"
@@ -27,6 +27,22 @@ const REFERENCE_SECTIONS: { id: FinancialSection; label: string }[] = [
   { id: "bank", label: "Bank" },
 ];
 
+function sectionHref(
+  section: FinancialSection,
+  searchParams: URLSearchParams,
+) {
+  const next = new URLSearchParams(searchParams.toString());
+  next.set("section", section);
+  if (section !== "income") {
+    next.delete("view");
+    next.delete("month");
+  }
+  if (section !== "bank") {
+    next.delete("bankTab");
+  }
+  return `/financial-reports?${next.toString()}`;
+}
+
 export function FinancialReportsHub({
   activeSection,
   children,
@@ -34,21 +50,7 @@ export function FinancialReportsHub({
   activeSection: FinancialSection | null;
   children: React.ReactNode;
 }) {
-  const router = useRouter();
   const searchParams = useSearchParams();
-
-  function selectSection(section: FinancialSection) {
-    const next = new URLSearchParams(searchParams.toString());
-    next.set("section", section);
-    if (section !== "income") {
-      next.delete("view");
-      next.delete("month");
-    }
-    if (section !== "bank") {
-      next.delete("bankTab");
-    }
-    router.replace(`/financial-reports?${next.toString()}`);
-  }
 
   return (
     <div className="stack">
@@ -59,16 +61,17 @@ export function FinancialReportsHub({
           </div>
           <div className="financial-reports-nav" role="tablist" aria-label="Accounting reports">
             {ACCOUNTING_SECTIONS.map((s) => (
-              <button
+              <Link
                 key={s.id}
-                type="button"
+                href={sectionHref(s.id, searchParams)}
+                scroll={false}
+                prefetch
                 role="tab"
                 aria-selected={activeSection === s.id}
                 className={activeSection === s.id ? "settings-subtab active" : "settings-subtab"}
-                onClick={() => selectSection(s.id)}
               >
                 {s.label}
-              </button>
+              </Link>
             ))}
           </div>
         </div>
@@ -83,16 +86,17 @@ export function FinancialReportsHub({
             aria-label="Reference and forecasting"
           >
             {REFERENCE_SECTIONS.map((s) => (
-              <button
+              <Link
                 key={s.id}
-                type="button"
+                href={sectionHref(s.id, searchParams)}
+                scroll={false}
+                prefetch
                 role="tab"
                 aria-selected={activeSection === s.id}
                 className={activeSection === s.id ? "settings-subtab active" : "settings-subtab"}
-                onClick={() => selectSection(s.id)}
               >
                 {s.label}
-              </button>
+              </Link>
             ))}
           </div>
         </div>

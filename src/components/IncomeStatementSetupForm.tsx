@@ -24,6 +24,7 @@ export function IncomeStatementSetupForm({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [open, setOpen] = useState(mode !== "update");
   const [pending, startTransition] = useTransition();
   const isUpdate = mode === "update";
 
@@ -45,7 +46,10 @@ export function IncomeStatementSetupForm({
         ? await updateOpeningBalances(payload)
         : await setIncomeStatement(payload);
       if (result.error) setError(result.error);
-      else if (isUpdate) setMessage("Opening balances updated on the ledger.");
+      else if (isUpdate) {
+        setMessage("Opening balances updated on the ledger.");
+        setOpen(false);
+      }
     });
   }
 
@@ -58,6 +62,21 @@ export function IncomeStatementSetupForm({
 
   return (
     <form className="stack income-statement-setup" onSubmit={onSubmit}>
+      <div className="financial-reports-nav" role="tablist" aria-label="Opening balances">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={open}
+          aria-expanded={open}
+          className={open ? "settings-subtab active" : "settings-subtab"}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {isUpdate ? "Update opening balances" : "Set income statement"}
+        </button>
+      </div>
+
+      {open ? (
+      <>
       <div>
         <h3 style={{ margin: "0 0 0.35rem" }}>
           {isUpdate ? "Opening balances" : "Set your income statement"}
@@ -156,14 +175,15 @@ export function IncomeStatementSetupForm({
         <strong>{formatTTD(openingInventoryCents)}</strong>
       </p>
 
-      {error ? <p style={{ color: "var(--danger, #b91c1c)", margin: 0 }}>{error}</p> : null}
-      {message ? <p className="muted" style={{ margin: 0 }}>{message}</p> : null}
-
       <div>
         <button type="submit" className="btn btn-primary" disabled={pending}>
           {pending ? "Saving…" : isUpdate ? "Update opening balances" : "Set income statement"}
         </button>
       </div>
+      </>
+      ) : null}
+      {error ? <p style={{ color: "var(--danger, #b91c1c)", margin: 0 }}>{error}</p> : null}
+      {message ? <p className="muted" style={{ margin: 0 }}>{message}</p> : null}
     </form>
   );
 }

@@ -6,7 +6,6 @@ import {
   postOpeningBalances,
   recordAudit,
   reverseJournalById,
-  voidJournal,
 } from "@/lib/ledger";
 import {
   isPosTenderNote,
@@ -31,6 +30,7 @@ import {
 const BACKFILL_LOCK = "__ledger_backfill__";
 const TAX_LOAN_REPAIR = "ledger_tax_loan_v2";
 const RECEIPT_AR_REPAIR = "ledger_receipt_ar_v3";
+const PRESTART_VOID = "ledger_prestart_v1";
 
 function openingFromCompany(company: {
   incomeStatementCashOnHandCents: number;
@@ -162,77 +162,129 @@ async function collapseDuplicateJournals(companyId: string, actorUserId?: string
 
 /** Keep historical records, but do not let activity before books start hit the open P&L. */
 async function voidPreStartLedgers(companyId: string, actorUserId?: string | null) {
+  const done = await prisma.auditEvent.findFirst({
+    where: { companyId, action: PRESTART_VOID },
+    select: { id: true },
+  });
+  if (done) return;
+
   const company = await prisma.company.findFirst({ where: { id: companyId } });
   if (!company) return;
   const setup = incomeStatementSetupFromCompany(company);
-  if (!setup) return;
+  if (!setup) {
+    await recordAudit({
+      companyId,
+      actorUserId,
+      action: PRESTART_VOID,
+      entityType: "Company",
+      entityId: companyId,
+      details: "Skipped — books not set",
+    });
+    return;
+  }
   const start = setup.startAt;
 
-  const expenses = await prisma.expense.findMany({
-    where: { companyId, date: { lt: start } },
-    select: { id: true },
-  });
-  for (const e of expenses) {
-    await voidJournal({ companyId, sourceType: "expense", sourceId: e.id, actorUserId });
-  }
-
-  const payments = await prisma.payment.findMany({
-    where: { companyId, paidAt: { lt: start } },
-    select: { id: true },
-  });
-  for (const p of payments) {
-    for (const sourceType of [
-      "salary",
-      "loan_proceeds",
-      "loan_repay",
-      "owner_capital",
-      "receipt",
-    ] as const) {
-      await voidJournal({ companyId, sourceType, sourceId: p.id, actorUserId });
-    }
-  }
-
-  const invoices = await prisma.invoice.findMany({
-    where: { companyId, issueDate: { lt: start } },
-    select: { id: true },
-  });
-  for (const inv of invoices) {
-    await voidJournal({ companyId, sourceType: "invoice", sourceId: inv.id, actorUserId });
-  }
-
-  const sales = await prisma.sale.findMany({
-    where: { companyId, soldAt: { lt: start } },
-    select: { id: true, isRefund: true },
-  });
-  for (const s of sales) {
-    await voidJournal({
+  const active = await prisma.journalEntry.findMany({
+    where: {
       companyId,
-      sourceType: s.isRefund ? "sale_refund" : "sale",
-      sourceId: s.id,
-      actorUserId,
-    });
+      reversedAt: null,
+      NOT: { sourceType: { contains: "_reversal" } },
+      sourceType: { not: "opening" },
+    },
+    select: { id: true, sourceType: true, sourceId: true },
+  });
+
+  const expenseIds = [
+    ...new Set(active.filter((j) => j.sourceType === "expense").map((j) => j.sourceId)),
+  ];
+  const paymentIds = [
+    ...new Set(
+      active
+        .filter((j) =>
+          ["salary", "loan_proceeds", "loan_repay", "owner_capital", "receipt"].includes(
+            j.sourceType,
+          ),
+        )
+        .map((j) => j.sourceId),
+    ),
+  ];
+  const invoiceIds = [
+    ...new Set(active.filter((j) => j.sourceType === "invoice").map((j) => j.sourceId)),
+  ];
+  const saleIds = [
+    ...new Set(
+      active.filter((j) => j.sourceType === "sale" || j.sourceType === "sale_refund").map((j) => j.sourceId),
+    ),
+  ];
+  const payableIds = [
+    ...new Set(active.filter((j) => j.sourceType === "deferred_payable").map((j) => j.sourceId)),
+  ];
+
+  const [preExpenses, prePayments, preInvoices, preSales, prePurchases] = await Promise.all([
+    expenseIds.length
+      ? prisma.expense.findMany({
+          where: { id: { in: expenseIds }, date: { lt: start } },
+          select: { id: true },
+        })
+      : [],
+    paymentIds.length
+      ? prisma.payment.findMany({
+          where: { id: { in: paymentIds }, paidAt: { lt: start } },
+          select: { id: true },
+        })
+      : [],
+    invoiceIds.length
+      ? prisma.invoice.findMany({
+          where: { id: { in: invoiceIds }, issueDate: { lt: start } },
+          select: { id: true },
+        })
+      : [],
+    saleIds.length
+      ? prisma.sale.findMany({
+          where: { id: { in: saleIds }, soldAt: { lt: start } },
+          select: { id: true },
+        })
+      : [],
+    payableIds.length
+      ? prisma.supplierPurchase.findMany({
+          where: { id: { in: payableIds }, purchasedAt: { lt: start } },
+          select: { id: true, settledPaymentId: true },
+        })
+      : [],
+  ]);
+
+  const drop = new Set<string>();
+  for (const e of preExpenses) drop.add(`expense:${e.id}`);
+  for (const p of prePayments) {
+    drop.add(`salary:${p.id}`);
+    drop.add(`loan_proceeds:${p.id}`);
+    drop.add(`loan_repay:${p.id}`);
+    drop.add(`owner_capital:${p.id}`);
+    drop.add(`receipt:${p.id}`);
+  }
+  for (const inv of preInvoices) drop.add(`invoice:${inv.id}`);
+  for (const s of preSales) {
+    drop.add(`sale:${s.id}`);
+    drop.add(`sale_refund:${s.id}`);
+  }
+  for (const row of prePurchases) {
+    drop.add(`deferred_payable:${row.id}`);
+    if (row.settledPaymentId) drop.add(`payable_settlement:${row.id}:${row.settledPaymentId}`);
   }
 
-  const purchases = await prisma.supplierPurchase.findMany({
-    where: { companyId, purchasedAt: { lt: start } },
-    select: { id: true, settledPaymentId: true },
-  });
-  for (const row of purchases) {
-    await voidJournal({
-      companyId,
-      sourceType: "deferred_payable",
-      sourceId: row.id,
-      actorUserId,
-    });
-    if (row.settledPaymentId) {
-      await voidJournal({
-        companyId,
-        sourceType: "payable_settlement",
-        sourceId: `${row.id}:${row.settledPaymentId}`,
-        actorUserId,
-      });
-    }
+  for (const entry of active) {
+    if (!drop.has(`${entry.sourceType}:${entry.sourceId}`)) continue;
+    await reverseJournalById(entry.id, actorUserId);
   }
+
+  await recordAudit({
+    companyId,
+    actorUserId,
+    action: PRESTART_VOID,
+    entityType: "Company",
+    entityId: companyId,
+    details: "Voided journals for activity dated before books start",
+  });
 }
 
 export async function ensureLedgerBackfilled(companyId: string, actorUserId?: string | null) {
@@ -260,7 +312,6 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
         })
         .catch(() => undefined);
     }
-    await collapseDuplicateJournals(companyId, actorUserId);
     await repairTaxLoanJournals(companyId, actorUserId);
     await repairReceiptsToAr(companyId, actorUserId);
     await voidPreStartLedgers(companyId, actorUserId);
@@ -277,7 +328,6 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
       },
     });
   } catch {
-    await collapseDuplicateJournals(companyId, actorUserId);
     await repairTaxLoanJournals(companyId, actorUserId);
     await repairReceiptsToAr(companyId, actorUserId);
     await voidPreStartLedgers(companyId, actorUserId);
@@ -376,6 +426,7 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
     }
   }
 
+  await collapseDuplicateJournals(companyId, actorUserId);
   await voidPreStartLedgers(companyId, actorUserId);
 
   await recordAudit({

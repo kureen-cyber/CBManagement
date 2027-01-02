@@ -196,10 +196,18 @@ export default async function FinancialReportsPage({
   const businessName = receiptHeaderText(company);
   const section = parseSection(params.section);
   const setup = incomeStatementSetupFromCompany(company);
-  try {
-    await ensureLedgerBackfilled(companyId, user.id);
-  } catch {
-    // Keep the page usable if a historical journal cannot post; trial balance will show the gap.
+  const needsLedger =
+    section === "income" ||
+    section === "balance" ||
+    section === "trial" ||
+    section === "journals" ||
+    section === "close";
+  if (needsLedger) {
+    try {
+      await ensureLedgerBackfilled(companyId, user.id);
+    } catch {
+      // Keep the page usable if a historical journal cannot post; trial balance will show the gap.
+    }
   }
 
   const now = new Date();

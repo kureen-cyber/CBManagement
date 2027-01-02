@@ -11,6 +11,7 @@ import {
   fetchClosedPeriods,
   fetchGlBalanceSheet,
   fetchGlIncomeStatement,
+  fetchGlIncomeStatementYear,
   fetchJournalRegister,
   fetchTrialBalance,
 } from "@/lib/ledger";
@@ -35,6 +36,7 @@ import { IncomeStatementSetupForm } from "@/components/IncomeStatementSetupForm"
 import { BalanceSheetTable } from "@/components/BalanceSheetTable";
 import { TrialBalanceTable } from "@/components/TrialBalanceTable";
 import { GlIncomeStatementTable } from "@/components/GlIncomeStatementTable";
+import { GlYearlyIncomeStatementTable } from "@/components/GlYearlyIncomeStatementTable";
 import { GlPnlMonthSelector } from "@/components/GlPnlMonthSelector";
 import { PeriodCloseForm } from "@/components/PeriodCloseForm";
 import { JournalRegisterTable } from "@/components/JournalRegisterTable";
@@ -223,9 +225,14 @@ export default async function FinancialReportsPage({
       ? await snapshotOpeningInventoryCents(companyId, startOfAppMonth(now), now)
       : 0;
 
+  const incomeView = params.view === "yearly" ? "yearly" : "monthly";
   const glPnl =
-    section === "income"
+    section === "income" && incomeView === "monthly"
       ? await fetchGlIncomeStatement(companyId, statementYear, clampedMonth, businessName)
+      : null;
+  const glYearPnl =
+    section === "income" && incomeView === "yearly"
+      ? await fetchGlIncomeStatementYear(companyId, statementYear, businessName)
       : null;
   const glBalance =
     section === "balance" ? await fetchGlBalanceSheet(companyId, businessName) : null;
@@ -323,12 +330,12 @@ export default async function FinancialReportsPage({
               />
             ) : null}
 
-            {section === "income" && glPnl ? (
+            {section === "income" && (glPnl || glYearPnl) ? (
               <div className="stack">
                 {setup ? (
                   <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
                     Books from {formatAppMonthYear(setup.startAt)}. Figures below are posted
-                    journals for the selected month.
+                    journals{incomeView === "yearly" ? " for the selected year" : " for the selected month"}.
                   </p>
                 ) : (
                   <p className="muted" style={{ margin: 0, fontSize: "0.85rem" }}>
@@ -336,12 +343,26 @@ export default async function FinancialReportsPage({
                     the ledger starts with a complete balance sheet.
                   </p>
                 )}
-                <GlPnlMonthSelector year={statementYear} years={years} month={clampedMonth} />
-                <GlIncomeStatementTable
-                  businessName={glPnl.businessName}
-                  monthLabel={glPnl.monthLabel}
-                  rows={glPnl.rows}
+                <GlPnlMonthSelector
+                  year={statementYear}
+                  years={years}
+                  month={clampedMonth}
+                  view={incomeView}
                 />
+                {glYearPnl ? (
+                  <GlYearlyIncomeStatementTable
+                    businessName={glYearPnl.businessName}
+                    year={glYearPnl.year}
+                    rows={glYearPnl.rows}
+                    startMonth={statementYear === startYear ? startMonth : 1}
+                  />
+                ) : glPnl ? (
+                  <GlIncomeStatementTable
+                    businessName={glPnl.businessName}
+                    monthLabel={glPnl.monthLabel}
+                    rows={glPnl.rows}
+                  />
+                ) : null}
               </div>
             ) : null}
 

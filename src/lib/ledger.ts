@@ -1,6 +1,12 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
-import { appYearMonth } from "@/lib/timezone";
+import {
+  appYearMonth,
+  endOfAppCalendarMonth,
+  startOfAppCalendarMonth,
+  startOfAppYear,
+  endOfAppYear,
+} from "@/lib/timezone";
 
 export type AccountType = "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE";
 
@@ -516,6 +522,62 @@ export async function fetchGlBalanceSheet(companyId: string, businessName: strin
 
 export type GlPnlRow = { id: string; label: string; amount: number; kind: "section" | "line" | "total" };
 
+export type GlYearlyPnlRow = {
+  id: string;
+  label: string;
+  kind: "section" | "line" | "total";
+  months: number[] | null;
+  total: number | null;
+};
+
+function pnlSignedAmount(
+  type: string,
+  debit: number,
+  credit: number,
+) {
+  return type === "REVENUE" || type === "LIABILITY" || type === "EQUITY"
+    ? credit - debit
+    : debit - credit;
+}
+
+function buildGlPnlRows(
+  accounts: AccountRow[],
+  amountOf: (accountId: string) => number,
+): { rows: GlPnlRow[]; totalRevenue: number; net: number } {
+  const revenueAcc = accounts.filter((a) => a.type === "REVENUE");
+  const cogs = accounts.find((a) => a.systemKey === "cogs");
+  const expenseAcc = accounts.filter((a) => a.type === "EXPENSE" && a.systemKey !== "cogs");
+
+  const revenueRows = revenueAcc
+    .map((a) => ({ id: a.code, label: a.name, amount: amountOf(a.id), kind: "line" as const }))
+    .filter((r) => r.amount !== 0);
+  const totalRevenue = revenueRows.reduce((s, r) => s + r.amount, 0);
+  const cogsAmt = cogs ? amountOf(cogs.id) : 0;
+  const gross = totalRevenue - cogsAmt;
+  const opexRows = expenseAcc
+    .map((a) => ({ id: a.code, label: a.name, amount: amountOf(a.id), kind: "line" as const }))
+    .filter((r) => r.amount !== 0);
+  const totalOpex = opexRows.reduce((s, r) => s + r.amount, 0);
+  const net = gross - totalOpex;
+
+  return {
+    totalRevenue,
+    net,
+    rows: [
+      { id: "rev", label: "Revenue", amount: 0, kind: "section" },
+      ...revenueRows,
+      { id: "trev", label: "Total revenue", amount: totalRevenue, kind: "total" },
+      { id: "cogs-s", label: "Cost of sales", amount: 0, kind: "section" },
+      { id: "cogs", label: "Cost of goods sold", amount: cogsAmt, kind: "line" },
+      { id: "gp", label: "Gross profit", amount: gross, kind: "total" },
+      { id: "opex-s", label: "Operating expenses", amount: 0, kind: "section" },
+      ...opexRows,
+      { id: "topex", label: "Total operating expenses", amount: totalOpex, kind: "total" },
+      { id: "np", label: "Net profit", amount: net, kind: "total" },
+    ],
+  };
+}
+
 export async function fetchGlIncomeStatement(
   companyId: string,
   year: number,
@@ -523,8 +585,8 @@ export async function fetchGlIncomeStatement(
   businessName: string,
 ) {
   await ensureChartOfAccounts(companyId);
-  const start = new Date(year, month - 1, 1, 0, 0, 0, 0);
-  const end = new Date(year, month, 0, 23, 59, 59, 999);
+  const start = startOfAppCalendarMonth(year, month - 1);
+  const end = endOfAppCalendarMonth(year, month - 1);
   const accounts = await prisma.account.findMany({ where: { companyId }, orderBy: { code: "asc" } });
   const lines = await prisma.journalLine.findMany({
     where: {
@@ -537,44 +599,131 @@ export async function fetchGlIncomeStatement(
   for (const l of lines) {
     const acc = accounts.find((a) => a.id === l.accountId);
     if (!acc) continue;
-    const signed =
-      acc.type === "REVENUE" || acc.type === "LIABILITY" || acc.type === "EQUITY"
-        ? l.credit - l.debit
-        : l.debit - l.credit;
-    sums.set(acc.id, (sums.get(acc.id) || 0) + signed);
+    sums.set(acc.id, (sums.get(acc.id) || 0) + pnlSignedAmount(acc.type, l.debit, l.credit));
   }
+
+  const built = buildGlPnlRows(accounts, (id) => sums.get(id) || 0);
+  const monthLabel = start.toLocaleDateString("en-TT", { month: "long", year: "numeric" });
+  return {
+    businessName,
+    year,
+    month,
+    monthLabel,
+    rows: built.rows,
+    totalRevenue: built.totalRevenue,
+    net: built.net,
+  };
+}
+
+export async function fetchGlIncomeStatementYear(
+  companyId: string,
+  year: number,
+  businessName: string,
+) {
+  await ensureChartOfAccounts(companyId);
+  const start = startOfAppYear(year);
+  const end = endOfAppYear(year);
+  const accounts = await prisma.account.findMany({ where: { companyId }, orderBy: { code: "asc" } });
+  const lines = await prisma.journalLine.findMany({
+    where: {
+      entry: { companyId, reversedAt: null, date: { gte: start, lte: end } },
+    },
+    select: {
+      accountId: true,
+      debit: true,
+      credit: true,
+      entry: { select: { date: true } },
+    },
+  });
+
+  const monthly = Array.from({ length: 12 }, () => {
+    const sums = new Map<string, number>();
+    for (const a of accounts) sums.set(a.id, 0);
+    return sums;
+  });
+
+  for (const l of lines) {
+    const acc = accounts.find((a) => a.id === l.accountId);
+    if (!acc) continue;
+    const parts = appYearMonth(l.entry.date);
+    if (!parts || parts.year !== year) continue;
+    const bucket = monthly[parts.monthIndex];
+    if (!bucket) continue;
+    bucket.set(acc.id, (bucket.get(acc.id) || 0) + pnlSignedAmount(acc.type, l.debit, l.credit));
+  }
+
+  const amountAt = (monthIndex: number, accountId: string) =>
+    monthly[monthIndex]?.get(accountId) || 0;
+  const yearTotal = (accountId: string) =>
+    monthly.reduce((s, m) => s + (m.get(accountId) || 0), 0);
 
   const revenueAcc = accounts.filter((a) => a.type === "REVENUE");
   const cogs = accounts.find((a) => a.systemKey === "cogs");
   const expenseAcc = accounts.filter((a) => a.type === "EXPENSE" && a.systemKey !== "cogs");
 
-  const revenueRows = revenueAcc
-    .map((a) => ({ id: a.code, label: a.name, amount: sums.get(a.id) || 0, kind: "line" as const }))
-    .filter((r) => r.amount !== 0);
-  const totalRevenue = revenueRows.reduce((s, r) => s + r.amount, 0);
-  const cogsAmt = cogs ? sums.get(cogs.id) || 0 : 0;
-  const gross = totalRevenue - cogsAmt;
-  const opexRows = expenseAcc
-    .map((a) => ({ id: a.code, label: a.name, amount: sums.get(a.id) || 0, kind: "line" as const }))
-    .filter((r) => r.amount !== 0);
-  const totalOpex = opexRows.reduce((s, r) => s + r.amount, 0);
-  const net = gross - totalOpex;
+  const revenueLines = revenueAcc
+    .map((a) => ({
+      id: a.code,
+      label: a.name,
+      kind: "line" as const,
+      months: monthly.map((_, i) => amountAt(i, a.id)),
+      total: yearTotal(a.id),
+    }))
+    .filter((r) => r.total !== 0);
 
-  const rows: GlPnlRow[] = [
-    { id: "rev", label: "Revenue", amount: 0, kind: "section" },
-    ...revenueRows,
-    { id: "trev", label: "Total revenue", amount: totalRevenue, kind: "total" },
-    { id: "cogs-s", label: "Cost of sales", amount: 0, kind: "section" },
-    { id: "cogs", label: "Cost of goods sold", amount: cogsAmt, kind: "line" },
-    { id: "gp", label: "Gross profit", amount: gross, kind: "total" },
-    { id: "opex-s", label: "Operating expenses", amount: 0, kind: "section" },
-    ...opexRows,
-    { id: "topex", label: "Total operating expenses", amount: totalOpex, kind: "total" },
-    { id: "np", label: "Net profit", amount: net, kind: "total" },
+  const cogsMonths = monthly.map((_, i) => (cogs ? amountAt(i, cogs.id) : 0));
+  const revenueMonths = monthly.map((_, i) =>
+    revenueAcc.reduce((s, a) => s + amountAt(i, a.id), 0),
+  );
+  const opexLines = expenseAcc
+    .map((a) => ({
+      id: a.code,
+      label: a.name,
+      kind: "line" as const,
+      months: monthly.map((_, i) => amountAt(i, a.id)),
+      total: yearTotal(a.id),
+    }))
+    .filter((r) => r.total !== 0);
+  const opexMonths = monthly.map((_, i) =>
+    expenseAcc.reduce((s, a) => s + amountAt(i, a.id), 0),
+  );
+  const grossMonths = revenueMonths.map((rev, i) => rev - (cogsMonths[i] || 0));
+  const netMonths = grossMonths.map((g, i) => g - (opexMonths[i] || 0));
+
+  const line = (
+    id: string,
+    label: string,
+    months: number[],
+    kind: "line" | "total" = "line",
+  ): GlYearlyPnlRow => ({
+    id,
+    label,
+    kind,
+    months,
+    total: months.reduce((s, v) => s + v, 0),
+  });
+  const section = (id: string, label: string): GlYearlyPnlRow => ({
+    id,
+    label,
+    kind: "section",
+    months: null,
+    total: null,
+  });
+
+  const rows: GlYearlyPnlRow[] = [
+    section("rev", "Revenue"),
+    ...revenueLines,
+    line("trev", "Total revenue", revenueMonths, "total"),
+    section("cogs-s", "Cost of sales"),
+    line("cogs", "Cost of goods sold", cogsMonths),
+    line("gp", "Gross profit", grossMonths, "total"),
+    section("opex-s", "Operating expenses"),
+    ...opexLines,
+    line("topex", "Total operating expenses", opexMonths, "total"),
+    line("np", "Net profit", netMonths, "total"),
   ];
 
-  const monthLabel = start.toLocaleDateString("en-TT", { month: "long", year: "numeric" });
-  return { businessName, year, month, monthLabel, rows, totalRevenue, net };
+  return { businessName, year, rows };
 }
 
 export async function fetchGlCashLedger(companyId: string) {

@@ -6,6 +6,7 @@ import {
   postOpeningBalances,
   recordAudit,
   reverseJournalById,
+  voidJournal,
 } from "@/lib/ledger";
 import {
   isPosTenderNote,
@@ -159,6 +160,81 @@ async function collapseDuplicateJournals(companyId: string, actorUserId?: string
   }
 }
 
+/** Keep historical records, but do not let activity before books start hit the open P&L. */
+async function voidPreStartLedgers(companyId: string, actorUserId?: string | null) {
+  const company = await prisma.company.findFirst({ where: { id: companyId } });
+  if (!company) return;
+  const setup = incomeStatementSetupFromCompany(company);
+  if (!setup) return;
+  const start = setup.startAt;
+
+  const expenses = await prisma.expense.findMany({
+    where: { companyId, date: { lt: start } },
+    select: { id: true },
+  });
+  for (const e of expenses) {
+    await voidJournal({ companyId, sourceType: "expense", sourceId: e.id, actorUserId });
+  }
+
+  const payments = await prisma.payment.findMany({
+    where: { companyId, paidAt: { lt: start } },
+    select: { id: true },
+  });
+  for (const p of payments) {
+    for (const sourceType of [
+      "salary",
+      "loan_proceeds",
+      "loan_repay",
+      "owner_capital",
+      "receipt",
+    ] as const) {
+      await voidJournal({ companyId, sourceType, sourceId: p.id, actorUserId });
+    }
+  }
+
+  const invoices = await prisma.invoice.findMany({
+    where: { companyId, issueDate: { lt: start } },
+    select: { id: true },
+  });
+  for (const inv of invoices) {
+    await voidJournal({ companyId, sourceType: "invoice", sourceId: inv.id, actorUserId });
+  }
+
+  const sales = await prisma.sale.findMany({
+    where: { companyId, soldAt: { lt: start } },
+    select: { id: true, isRefund: true },
+  });
+  for (const s of sales) {
+    await voidJournal({
+      companyId,
+      sourceType: s.isRefund ? "sale_refund" : "sale",
+      sourceId: s.id,
+      actorUserId,
+    });
+  }
+
+  const purchases = await prisma.supplierPurchase.findMany({
+    where: { companyId, purchasedAt: { lt: start } },
+    select: { id: true, settledPaymentId: true },
+  });
+  for (const row of purchases) {
+    await voidJournal({
+      companyId,
+      sourceType: "deferred_payable",
+      sourceId: row.id,
+      actorUserId,
+    });
+    if (row.settledPaymentId) {
+      await voidJournal({
+        companyId,
+        sourceType: "payable_settlement",
+        sourceId: `${row.id}:${row.settledPaymentId}`,
+        actorUserId,
+      });
+    }
+  }
+}
+
 export async function ensureLedgerBackfilled(companyId: string, actorUserId?: string | null) {
   await ensureChartOfAccounts(companyId);
 
@@ -187,6 +263,7 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
     await collapseDuplicateJournals(companyId, actorUserId);
     await repairTaxLoanJournals(companyId, actorUserId);
     await repairReceiptsToAr(companyId, actorUserId);
+    await voidPreStartLedgers(companyId, actorUserId);
     return;
   }
 
@@ -203,6 +280,7 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
     await collapseDuplicateJournals(companyId, actorUserId);
     await repairTaxLoanJournals(companyId, actorUserId);
     await repairReceiptsToAr(companyId, actorUserId);
+    await voidPreStartLedgers(companyId, actorUserId);
     return;
   }
 
@@ -297,6 +375,8 @@ export async function ensureLedgerBackfilled(companyId: string, actorUserId?: st
       await postReceivableCashToLedger(p.id, actorUserId);
     }
   }
+
+  await voidPreStartLedgers(companyId, actorUserId);
 
   await recordAudit({
     companyId,

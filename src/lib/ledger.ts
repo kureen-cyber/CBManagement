@@ -219,7 +219,7 @@ export async function postJournal(input: {
       });
       await createBalancedEntry(tx, {
         companyId: input.companyId,
-        date: input.date,
+        date: entry.date,
         memo: `Reversal of ${entry.memo}`,
         sourceType: `${input.sourceType}_reversal`,
         sourceId: entry.id,
@@ -287,6 +287,19 @@ export async function reverseJournalById(entryId: string, actorUserId?: string |
   });
 }
 
+export async function companyBooksStartAt(companyId: string): Promise<Date | null> {
+  const company = await prisma.company.findFirst({
+    where: { id: companyId },
+    select: { incomeStatementSetAt: true, incomeStatementStartAt: true },
+  });
+  if (!company?.incomeStatementSetAt || !company.incomeStatementStartAt) return null;
+  return company.incomeStatementStartAt;
+}
+
+export function isBeforeBooksStart(date: Date, startAt: Date | null | undefined) {
+  return Boolean(startAt && date.getTime() < startAt.getTime());
+}
+
 export async function voidJournal(input: {
   companyId: string;
   sourceType: string;
@@ -294,8 +307,6 @@ export async function voidJournal(input: {
   actorUserId?: string | null;
   date?: Date;
 }) {
-  const date = input.date || new Date();
-  await assertPeriodOpen(input.companyId, date);
   const accounts = await accountsByKey(input.companyId);
   const active = await prisma.journalEntry.findMany({
     where: {
@@ -307,6 +318,10 @@ export async function voidJournal(input: {
     include: { lines: true },
   });
   if (!active.length) return;
+
+  for (const entry of active) {
+    await assertPeriodOpen(input.companyId, entry.date);
+  }
 
   await prisma.$transaction(async (tx) => {
     for (const entry of active) {
@@ -325,7 +340,7 @@ export async function voidJournal(input: {
       });
       await createBalancedEntry(tx, {
         companyId: input.companyId,
-        date,
+        date: entry.date,
         memo: `Reversal of ${entry.memo}`,
         sourceType: `${input.sourceType}_reversal`,
         sourceId: entry.id,
